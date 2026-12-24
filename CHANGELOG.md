@@ -35,6 +35,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Qwen3-0.6B E2 results (`experiments/q06_e2_*`): same classes as gemma-270m; matmul-side factors about 2x more tolerant, norm-side factors equal.
 
+- Qwen3-1.7B E2 results and `tools/compare_models.py`: within one family, KL per approximation does not change with size (0.6B to 1.7B); top-1 agreement rises.
+- `potato/`: integer multiply methods for CPUs with no multiplier (shift-and-add, quarter-square table, log/antilog tables, integer ILM), exhaustive int8 test, AVR build (`tools/potato_tables.py`).
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.
@@ -43,6 +46,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Scalar clamps use `minss`/`maxss` and `cvtss2si`. The libm min, max, and lrint functions were library calls, and they made scalar Schraudolph exp slower than libm `expf`.
 
 ### Fixed
+- Quarter-square table: a = b = -128 gives a + b = -256, one entry before the table. The table now covers -256 to 256.
 - silu sigexp: clamp the exp argument to 80. The rcp magic seed gave NaN for 1 + e^88 (past its domain, about 1.6e38).
 - `experiments/bake.py` did not put the mul and silu factors in the cache key.
 - `q3bench` distribution names contained commas, which moved the CSV columns. The names now use `:`.
