@@ -16,7 +16,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Factor `wq` (weight format: f32, q8_0, q4_0) with ggml block quantization at load, for the E8 comparison.
 - E2 (one factor at a time), E3 (Morris screen), and E8 (weight format x math) results in `experiments/`.
-- Held-out eval text `data/heldout.txt` (1103 tokens) to check the perplexity changes of E2.
+- Held-out eval text `data/heldout.txt` (1103 tokens) to check the perplexity changes of E2. Result: the pade3 perplexity drop (7 %) repeats, but softmax temperature 1.04 gives the same drop. It is a calibration effect, not a gain (spec section 9).
 - `figures/formulas/*.svg`: one figure for each section of the math, with measured errors (`tools/make_formula_svgs.py`).
 - `docs/math_stages.md`: each stage of the forward pass, with one sentence on what its formula does.
 - Spec section 9: KL is additive over factors; Sobol (E4) is not necessary.

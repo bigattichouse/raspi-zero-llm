@@ -131,6 +131,7 @@ quake3-model/
 
 - E2 and E3 results (2026-12-24): KL is additive over factors. Over 58 Morris configurations, measured KL / sum of single-factor KL has log10 mean +0.004, standard deviation 0.03, worst +0.10. Each single-factor KL follows KL ~ (max error)^2. The Morris "interacting/nonlinear" flags come from the step from the noise floor to the crude levels, not from interaction.
 - Thus E4 (Sobol) is not necessary. E5 becomes: choose the fastest level of each factor that fits a KL budget (separable), then confirm the full configuration with one run.
+- Held-out check (data/heldout.txt, 1103 tokens): gelu=pade3 gives ppl_ratio 0.927 (eval text: 0.937). Control: the exact model with softmax temperature T gives ppl_ratio 0.900 at T=1.05 and 0.671 at T=1.3 on the same text. The instruction-tuned model is overconfident on plain text, so a perturbation that softens the output lowers perplexity. pade3 acts as a temperature of about 1.04; it is not a capability gain. Use KL and top-1 to judge "close enough", not perplexity alone.
 - trig has mu* 0.18 (log10 KL), the smallest effect. Drop it from further screening; use poly_hi or poly_lo.
 
 - The reference log-probabilities are stored in fp32 (`data/ref.lp32`, 1.9 GB, 1791 x 262144). fp16 storage was rejected: its resolution at log-probability -20 is 0.016, which is larger than the effects to measure.
