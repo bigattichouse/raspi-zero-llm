@@ -31,6 +31,19 @@ Errors are exhaustive over all 65,536 int8 pairs (`potato/host_test.c`). The qua
 - Where it does not exist, an exact identity with a small table (quarter squares; the fp16 GELU table on a CPU) beats approximate arithmetic.
 - The approximations pay where they replace an expensive operation: transcendental functions on a CPU (the free bundle, 500 to 228 us/token on the scalar path).
 
-## Open
+## The whole stack: int8 weights and activations
 
-The quarter-square method needs int8 activations as well as int8 weights (W8A8). The model-quality cost of int8 activations is not measured yet; int8 weights alone (Q8_0) cost KL 1.1e-3 to 2.7e-3.
+The quarter-square method needs int8 activations as well as int8 weights (W8A8). Measured on the three models (E12; KL / top-1 against the exact model):
+
+| | Gemma 3 270M | Qwen3 0.6B | Qwen3 1.7B |
+| --- | --- | --- | --- |
+| Q8_0 weights only | 2.7e-3 / 97.7 % | 1.1e-3 / 97.8 % | 1.6e-3 / 98.6 % |
+| int8 activations, blocks of 32 | 4.9e-3 / 96.9 % | 1.6e-3 / 98.0 % | 1.5e-3 / 98.1 % |
+| int8 activations, one scale per row | 7.4e-2 / 89.6 % | 3.0e-2 / 92.1 % | 4.9e-2 / 91.1 % |
+| W8A8 (Q8_0 weights + block-32 activations) | 7.1e-3 / 96.5 % | 2.8e-3 / 96.4 % | 3.3e-3 / 97.8 % |
+| W8A8 + the free math bundle | 7.4e-3 / 96.4 % | 2.8e-3 / 97.6 % | 3.0e-3 / 98.1 % |
+
+- **The block scale is necessary.** One scale for each row is 10x to 30x worse: a few outlier activations set the scale, and the other values lose their resolution.
+- **The KL of W8A8 is about the sum of its parts**, as for the math approximations.
+- **The free math bundle adds nothing measurable on top of W8A8.**
+- Block-32 W8A8 is what the ggml CPU backend does for Q8_0 weights. So a multiplier-less CPU can run W8A8 with exact quarter-square block dot products (one scale multiply for each 32 MACs) and the free math bundle, at the quality of llama.cpp Q8_0 on a CPU.

@@ -1,0 +1,5 @@
+[1/5] {'rsqrt': 'exact', 'rcp': 'exact', 'exp': 'exact', 'gelu': 'exact', 'trig': 'exact', 'simd': 'scalar', 'wq': 'f32', 'aq': 'q8b32'} -> kl 4.927e-03 top1 0.9687
+[2/5] {'rsqrt': 'exact', 'rcp': 'exact', 'exp': 'exact', 'gelu': 'exact', 'trig': 'exact', 'simd': 'scalar', 'wq': 'f32', 'aq': 'q8row'} -> kl 7.386e-02 top1 0.8961
+[3/5] {'rsqrt': 'exact', 'rcp': 'exact', 'exp': 'exact', 'gelu': 'exact', 'trig': 'exact', 'simd': 'scalar', 'wq': 'q8_0', 'aq': 'q8b32'} -> kl 7.068e-03 top1 0.9648
+[4/5] {'rsqrt': 'exact', 'rcp': 'exact', 'exp': 'exact', 'gelu': 'exact', 'trig': 'exact', 'simd': 'scalar', 'wq': 'q8_0', 'aq': 'q8row'} -> kl 6.660e-02 top1 0.8894
+[5/5] {'rsqrt': 'hw1', 'rcp': 'hw1', 'exp': 'poly3', 'gelu': 'f16tab', 'trig': 'poly_hi', 'simd': 'scalar', 'wq': 'q8_0', 'aq': 'q8b32'} -> kl 7.359e-03 top1 0.9637

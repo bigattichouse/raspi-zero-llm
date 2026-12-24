@@ -40,6 +40,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `potato/measure.sh`, `potato/run_all.sh`: cycles per int8 MAC on ATtiny85 (no multiplier) and ATmega328P in simavr. Quarter-square table: 52 cycles, exact, 2.8x faster than libgcc (144); the log-domain methods are slower than libgcc in software. `docs/potato.md`.
 
+- Factor `aq` (f32, q8b32, q8row): int8 activations at every matmul and LM-head input. E12 on three models: block-32 W8A8 is at llama.cpp Q8_0 CPU quality; the free math bundle adds nothing measurable on top; per-row scales are 10x to 30x worse.
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.

@@ -214,4 +214,4 @@ The ATtiny85 build (no MUL) runs on the atmega328p core with data and stack move
 - ATtiny85: libgcc 144, quarter-square table 52 (exact), log tables 146.5, ILM k=0..3 207.5 to 393.7, shift-add 431.8.
 - ATmega328P: MULS 22; the other methods are the same as on the ATtiny85 (no MUL in them), shift-add 132.5.
 - Conclusion: without a multiplier, an exact identity with a table wins. The log-domain methods need variable shifts (a loop on AVR) and lose in software; they are hardware methods.
-- Open: W8A8 (int8 activations) quality in the engine, which the quarter-square method needs.
+- E12 (factor aq: f32, q8b32, q8row on all matmul and LM-head inputs; attention stays fp32): block-32 int8 activations cost KL 1.5e-3 to 4.9e-3 (like Q8_0 weights); per-row scales cost 3.0e-2 to 7.4e-2. W8A8 (Q8_0 + q8b32): 2.8e-3 to 7.1e-3, about the sum of its parts. The free math bundle on top of W8A8 changes KL within noise. See docs/potato.md.

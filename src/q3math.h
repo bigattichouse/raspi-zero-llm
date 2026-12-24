@@ -24,10 +24,10 @@
 
 /* ---------- factors and levels ---------- */
 
-enum { F_RSQRT, F_RCP, F_EXP, F_GELU, F_TRIG, F_SIMD, F_WQ, F_MUL, F_SILU, F_COUNT };
+enum { F_RSQRT, F_RCP, F_EXP, F_GELU, F_TRIG, F_SIMD, F_WQ, F_MUL, F_SILU, F_AQ, F_COUNT };
 
 static const char *const Q3_FACTOR_NAMES[F_COUNT] = {
-    "rsqrt", "rcp", "exp", "gelu", "trig", "simd", "wq", "mul", "silu"};
+    "rsqrt", "rcp", "exp", "gelu", "trig", "simd", "wq", "mul", "silu", "aq"};
 
 enum { RSQ_EXACT, RSQ_QUAKE0, RSQ_QUAKE1, RSQ_QUAKE2, RSQ_HW0, RSQ_HW1 };
 enum { RCP_EXACT, RCP_SEED0, RCP_SEED1, RCP_SEED2, RCP_HW0, RCP_HW1 };
@@ -43,6 +43,11 @@ enum { MUL_EXACT, MUL_CUSTOM, MUL_MITCHELL, MUL_LMUL, MUL_ILM1, MUL_ILM2, MUL_IL
  * exp AND rcp levels; pade7, pade3 = 0.5 x (1 + tanh(x/2)) with the Pade tanh;
  * f16tab = fp16 lookup table. */
 enum { SILU_EXACT, SILU_SIGEXP, SILU_PADE7, SILU_F16TAB, SILU_PADE3 };
+/* aq (activation quantization, the input of each matmul and of the LM head):
+ * q8b32 = int8 in blocks of 32 with an fp16 scale (what ggml does to the
+ * activations for Q8_0/Q4_0 weights); q8row = int8 with one fp32 scale for
+ * each token row. Attention (QK, PV) stays fp32. */
+enum { AQ_F32, AQ_Q8B32, AQ_Q8ROW };
 
 static const char *const Q3_LEVELS[F_COUNT][8] = {
     {"exact", "quake0", "quake1", "quake2", "hw0", "hw1", NULL},
@@ -54,6 +59,7 @@ static const char *const Q3_LEVELS[F_COUNT][8] = {
     {"f32", "q8_0", "q4_0", NULL},
     {"exact", "custom", "mitchell", "lmul", "ilm1", "ilm2", "ilm3", NULL},
     {"exact", "sigexp", "pade7", "f16tab", "pade3", NULL},
+    {"f32", "q8b32", "q8row", NULL},
 };
 
 typedef struct { int lv[F_COUNT]; } q3cfg;

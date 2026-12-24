@@ -310,6 +310,8 @@ static inline float hsum256(__m256 v) {
     return _mm_cvtss_f32(s);
 }
 
+static float *falloc_aq(size_t n) { return aligned_alloc(64, ((n * 4 + 63) / 64) * 64); }
+
 /* ---------- factor mul: sites and the q3 matmul kernel ---------- */
 enum { SITE_PROJ, SITE_ATTN, SITE_FFMUL, SITE_LMHEAD, NSITE };
 static const char *const SITE_NAMES[NSITE] = {"proj", "attn", "ffmul", "lmhead"};
@@ -369,9 +371,31 @@ static void qmatmul(float *Y, const float *X, const float *W, int T, int in, int
     }
 }
 
+/* Factor aq: a quantized copy of the matmul input X (T rows of length in). */
+static float *g_aqbuf;
+static size_t g_aqcap;
+static const float *aq_input(const float *X, int T, int in) {
+    if (Q3.lv[F_AQ] == AQ_F32) return X;
+    size_t n = (size_t)T * in;
+    if (n > g_aqcap) { free(g_aqbuf); g_aqbuf = falloc_aq(n); g_aqcap = n; }
+    memcpy(g_aqbuf, X, n * 4);
+    if (Q3.lv[F_AQ] == AQ_Q8B32) {
+        fake_quant(g_aqbuf, n, WQ_Q8_0);   /* in % 32 == 0: blocks do not cross rows */
+    } else {
+        for (int t = 0; t < T; t++) {
+            float *x = g_aqbuf + (size_t)t * in, amax = 0;
+            for (int i = 0; i < in; i++) if (fabsf(x[i]) > amax) amax = fabsf(x[i]);
+            float d = amax / 127.0f, id = d ? 1.0f / d : 0.0f;
+            for (int i = 0; i < in; i++) x[i] = (float)(int)roundf(x[i] * id) * d;
+        }
+    }
+    return g_aqbuf;
+}
+
 /* Y[T x out] = X[T x in] * W[out x in]^T */
 static void matmul(float *Y, const float *X, const float *W, int T, int in, int out) {
     TB();
+    X = aq_input(X, T, in);
     if (mul_on(SITE_PROJ)) {
         qmatmul(Y, X, W, T, in, out, Q3.lv[F_MUL]);
         TE(TC_MATMUL);
@@ -643,6 +667,7 @@ static void log_softmax(const float *z, float *lp, int *argmax) {
 
 static void lm_head(float *logits, const float *h, int T) {
     TB();
+    h = aq_input(h, T, D);
     if (mul_on(SITE_LMHEAD)) {
         qmatmul(logits, h, M.lmhead, T, D, V, Q3.lv[F_MUL]);
         TE(TC_LMHEAD);
@@ -920,7 +945,7 @@ int main(int argc, char **argv) {
     q3_cfg_from_env();
     sites_from_env();
     if (make_ref)
-        for (int f = 0; f < F_COUNT; f++)
+        for (int f = 0; f < F_COUNT; f++)   /* level 0 of every factor, aq included */
             if (Q3.lv[f] != 0) { fprintf(stderr, "error: --make-ref needs all factors at level 0\n"); return 2; }
     if (threads < 1 || threads > MAXTHR) threads = 1;
     g_threads = threads;

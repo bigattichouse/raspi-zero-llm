@@ -28,7 +28,7 @@ def load_cache():
             c[r["key"]] = r["result"]
     return c
 
-EXTRA_DEFAULT = {"wq": "f32", "mul": "exact", "silu": "exact"}
+EXTRA_DEFAULT = {"wq": "f32", "mul": "exact", "silu": "exact", "aq": "f32"}
 
 def run(cfg, gen, threads, cache, model=None):
     key = json.dumps([[f, cfg.get(f, "0")] for f in FACTORS] + [gen, threads])
