@@ -49,7 +49,7 @@ With block-32 int8 weights and activations, the codes are close to uniform over 
 | distinct pairs for 90 % of MACs | 28,722 of 65,536 | 34,238 | 29,826 |
 | coverage of a 64 × 64 ROM of the most common codes | 35 % | 27 % | 32 % |
 
-So for int8 there are no dominant pairs to store. The complete 65,536-entry product table, or its exact 1 KB quarter-square form, is the useful ROM. A partial ROM of common pairs pays when the code alphabet is small (4-bit and lower weights), which is the idea behind LUT-based low-bit inference. The code histograms are almost the same on all three models, so a design for one model carries over.
+So for int8 there are no dominant pairs to store. The complete 65,536-entry product table, or its exact 1 KB quarter-square form, is the useful ROM. A partial ROM of common pairs pays when the code alphabet is small (4-bit and lower weights), which is the idea behind LUT-based low-bit inference ([LUT-GEMM](https://arxiv.org/abs/2206.09557), [T-MAC](https://arxiv.org/abs/2407.00088)). The code histograms are almost the same on all three models, so a design for one model carries over.
 
 ## Speed (CPU, microbenchmark on a loaded machine)
 

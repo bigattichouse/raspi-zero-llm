@@ -31,7 +31,7 @@ Can deliberately approximate math ("fast and close enough", in the spirit of Qua
 | `gpu/q3gpu.cu` | One-source HIP/CUDA benchmark of the levels and fused kernels |
 | `potato/` | Integer multiply methods for CPUs without a multiplier, AVR cycle harness |
 | `experiments/` | Designs, results, run scripts (`bake.py` runs robust designs with a cache) |
-| `docs/`, `figures/` | Article material: stage-by-stage math, scaling, potato; formula and result figures |
+| `docs/`, `figures/` | Article material: stage-by-stage math, scaling, potato, tables, engine tricks, [references](docs/references.md); formula and result figures |
 | `tools/` | Tokenizing, HF check, figure generation, coefficient fitting |
 
 ## Reproduce

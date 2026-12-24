@@ -1,0 +1,22 @@
+# References for the methods used
+
+Each method this project implements or compares against, with its source. Game-engine techniques have their own source list in [engine_tricks.md](engine_tricks.md).
+
+| Method | Used as | Source |
+| --- | --- | --- |
+| Fast inverse square root (0x5F3759DF + Newton step) | rsqrt levels quake0, quake1, quake2 | [Fast inverse square root (Wikipedia)](https://en.wikipedia.org/wiki/Fast_inverse_square_root); Lomont, "Fast Inverse Square Root" (2003), analysed in [Algorithmica: Fast Inverse Square Root](https://en.algorithmica.org/hpc/arithmetic/rsqrt/) and [Generalising the Fast Reciprocal Square Root Algorithm (arXiv 2307.15600)](https://arxiv.org/pdf/2307.15600) |
+| Bit-level exponential | exp level schraudolph | Schraudolph, "A Fast, Compact Approximation of the Exponential Function", Neural Computation 11:853–862 (1999), [mlanthology](https://mlanthology.org/neco/1999/schraudolph1999neco-fast) |
+| Logarithmic multiplication | mul level mitchell | Mitchell, "Computer Multiplication and Division Using Binary Logarithms", IRE Transactions on Electronic Computers (1962), [record](https://www.bohrium.com/paper-details/computer-multiplication-and-division-using-binary-logarithms/811835730077679617-18172) |
+| L-Mul | mul level lmul | Luo, Sun, "Addition is All You Need for Energy-efficient Language Models", [arXiv 2410.00907](https://arxiv.org/abs/2410.00907) (2024) |
+| Iterative logarithmic multiplier | mul levels ilm1–ilm3; potato/ (integer form) | Babić, Avramović, Bulić, "An Iterative Logarithmic Multiplier", Microprocessors and Microsystems 35(1):23–33 (2011), [researchr](https://researchr.org/publication/BabicAB11), [repository](https://www.pub.unibl.org/s/eng/item/44492) |
+| LUT-based low-bit matrix multiplication | the "common-pair ROM" comparison in [tables.md](tables.md) | Park et al., "LUT-GEMM", [arXiv 2206.09557](https://arxiv.org/abs/2206.09557); Wei et al., "T-MAC: CPU Renaissance via Table Lookup for Low-Bit LLM Deployment on Edge", [arXiv 2407.00088](https://arxiv.org/abs/2407.00088) |
+| fp16 lookup table for GELU | gelu level f16tab | the ggml CPU backend (GGML_GELU_FP16) in [llama.cpp](https://github.com/ggml-org/llama.cpp) |
+| Q8_0 / Q4_0 block quantization | weight levels q8_0, q4_0; activation level q8b32 | the ggml block formats in [llama.cpp](https://github.com/ggml-org/llama.cpp) |
+| Design of experiments (Morris, Sobol, Taguchi) | E3 screen | [robust](https://github.com/bigattichouse/robust) |
+
+## Cross-checks against the sources
+
+- **Fast inverse square root, one Newton step:** Lomont's analysis gives a maximum relative error of 1.7513 × 10⁻³ for this method; `q3bench` measured 1.752 × 10⁻³ for `quake1` (same constant, same step).
+- **Mitchell:** the maximum relative error of the method is 11.1 % (1/9); `tools/mulerr.c` measured 11.11 %, with a mean of −4.06 %.
+- **Iterative log multiplier:** the source describes arbitrary accuracy from correction steps with adders and shifters; measured max error per step: 6.2 %, 1.5 %, 0.38 % (about 1/4 per step).
+- **L-Mul:** the source reports an average loss of 0.07 % on reasoning tasks for L-Mul-based attention. Here, L-Mul on every multiply of the model (not attention alone) gives KL 0.033 to 0.065 and top-1 agreement 89 % to 92 %: the attention site alone gives KL 0.017 on Gemma 3 270M. The measures are different (task accuracy against agreement with the exact model).

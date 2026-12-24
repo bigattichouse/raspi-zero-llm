@@ -46,6 +46,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `docs/engine_tricks.md`: game-engine speedups from mipmapping (1983) to Nanite (2021), including Doom, Quake, Crash Bandicoot, Half-Life 2, CryEngine 1 to 3, Halo 3, Killzone 2, id Tech 5, AC Unity, SVGF, DLSS, with LLM analogues, status, sources, and a raycasting section.
 
+- `docs/references.md`: sources for every method used, with cross-checks (fast inverse square root error matches Lomont's 1.7513e-3).
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.
