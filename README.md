@@ -1,0 +1,50 @@
+# Quake-style math for small LLMs
+
+Can deliberately approximate math ("fast and close enough", in the spirit of Quake III's fast inverse square root) run a language model faster on modest hardware without changing what it says? This repository tests that idea on three models with a standalone C inference engine whose every math function is a switch.
+
+**Short answer:** yes for the transcendental functions (rsqrt, reciprocal, exp, GELU/SiLU, sin/cos): a bundle of approximations is indistinguishable from exact on every model tested, and cuts the time of those functions 2.2x on a CPU without SIMD. For multiplication, the Quake idea (a cheap seed plus correction steps) works numerically, but on real CPUs and GPUs the hardware's own instructions, or an exact table identity, win.
+
+## Findings
+
+| Question | Result | Detail |
+| --- | --- | --- |
+| Do approximate transcendental functions change the output? | A "free" bundle (hardware-estimate rsqrt/rcp + one Newton step, range-reduced cubic exp, sigmoid-form or table activation, Taylor sin/cos) gives KL 4e-9 to 4e-7 and 5/5 identical generations on all three models. | [math stages](docs/math_stages.md) |
+| How fast? | Time in those functions: 500 to 228 µs/token (scalar CPU), 169 to 130 µs/token (AVX2). They are about 14 % of prefill, so total prefill gains 7 % (scalar) and 2 % (AVX2). Decode is memory-bound and does not change. | `experiments/e5/`, CHANGELOG |
+| How much error is allowed? | Model damage grows with the square of an operation's error and adds up across operations, over eight decades. The law predicted new results to within 0.66 to 0.83x before they ran. | [error law](figures/error_law.svg) |
+| The raw Quake seed, no Newton step? | Too crude: KL 0.04, top-1 92 %. One Newton step: KL 8e-5; two: at the noise floor. | spec §9 |
+| Approximate multiplication? | One-step log multiply (Mitchell, L-Mul): KL 0.07 to 0.09. With 2 to 3 correction steps (iterative log multiplier): KL 1.5e-4 to 3.3e-6, close enough. | spec §10 (E7) |
+| Does model size matter? | Not within a family: Qwen3 0.6B and 1.7B lose the same KL to each approximation; bigger models flip fewer top choices. | [scaling](docs/scaling.md) |
+| GPU? | Errors carry over unchanged. For speed, native GPU instructions match or beat the bit tricks; software wins only for sin/cos (2.3x at full accuracy). Lookup tables lose. Preliminary (shared GPU). | spec §11 (E9) |
+| A CPU with no multiplier? | An exact quarter-square table multiplies int8 2.8x faster than the compiler's software routine; the log-domain approximations are slower in software. | [potato](docs/potato.md) |
+| With int8 weights and activations? | Block-32 W8A8 is at llama.cpp Q8_0 CPU quality (top-1 96 to 98 %); the free math bundle adds nothing measurable on top. | [potato](docs/potato.md) |
+| Does a crude approximation ever help? | It can lower perplexity, but only by acting as a softmax temperature: the exact model at temperature 1.3 lowers perplexity 30 %. Not a capability gain. | spec §9 |
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `spec/quake-llm.md` | BluePrint specification: requirements, every experiment and decision |
+| `src/q3lm.c`, `src/q3math.h` | The engine (gemma3, qwen3) and all math levels, scalar and AVX2 |
+| `src/q3bench.c` | Error and speed of each level on its own |
+| `gpu/q3gpu.cu` | One-source HIP/CUDA benchmark of the levels and fused kernels |
+| `potato/` | Integer multiply methods for CPUs without a multiplier, AVR cycle harness |
+| `experiments/` | Designs, results, run scripts (`bake.py` runs robust designs with a cache) |
+| `docs/`, `figures/` | Article material: stage-by-stage math, scaling, potato; formula and result figures |
+| `tools/` | Tokenizing, HF check, figure generation, coefficient fitting |
+
+## Reproduce
+
+```sh
+make                                              # q3lm, q3bench (needs OpenBLAS, glibc libmvec)
+python3 -m venv --system-site-packages .venv && .venv/bin/pip install transformers safetensors matplotlib
+.venv/bin/python tools/make_eval.py               # data/eval.ids, prompts.ids (gemma)
+./q3lm --make-ref --threads 16                    # exact reference (1.9 GB, not in git)
+Q3_rsqrt=hw1 Q3_exp=poly3 Q3_gelu=f16tab ./q3lm --threads 16 --gen   # any configuration
+./q3lm --help                                     # factors and levels
+```
+
+Factors are set with `Q3_<factor>=<level>` (or the `ROBUST_`/`MORRIS_`/`SOBOL_`/`TAGUCHI_` prefixes used by the [robust](https://github.com/bigattichouse/robust) design-of-experiments tools). Other models: `tools/make_eval.py ../model/Qwen3-0.6B data/qwen3-0.6b`, then `--model`, `--eval`, `--prompts`, `--ref`. GPU: `make q3gpu-hip` or `make q3gpu-cuda CUDA_ARCH=sm_XX`. AVR: `potato/run_all.sh` (needs avr-gcc, simavr, avr-gdb).
+
+## Limits
+
+Three dense models up to 1.7B in two families; one 1.8k-token evaluation text plus a 1.1k-token held-out check; quality is measured against each model's exact output (KL, top-1, greedy generations), not on task benchmarks. GPU timings are from a shared GPU. Hybrid-attention models (Qwen3.5) are not tested yet.
