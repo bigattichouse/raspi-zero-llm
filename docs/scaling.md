@@ -34,3 +34,5 @@ So one measurement of an operation on a new model gives its constant, and the re
 - Three models, two families, all dense transformers up to 1.7B; hybrid attention (Qwen3.5) is not tested.
 - One 1.8k-token evaluation text (a 1.1k-token held-out text agrees for the levels checked).
 - KL and top-1 are measured against each model's own exact output, not against a task benchmark.
+
+Sources for the methods named here: [references.md](references.md).

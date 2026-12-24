@@ -56,3 +56,5 @@ Every approximated run is compared token by token with an exact run of the same 
 - **Generation divergence:** the first position where greedy generation from five chat prompts stops matching the exact output (64 means it never diverges).
 - **Noise floor:** running the exact math with a different thread count already gives a KL of 2×10⁻⁹, so any result below about 10⁻⁸ is indistinguishable from exact.
 - **Error budget:** KL grows with the square of a function's error, and the KLs of different functions add up (within 7% over 58 tested combinations), so each function's share of a quality budget can be chosen on its own.
+
+Sources for the methods named here: [references.md](references.md).

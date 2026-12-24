@@ -37,3 +37,5 @@ For scale: Q8_0 weights cost KL 2.7e-3 and Q4_0 0.78 on the same model.
 - A greedy generation needs the top token every time, so a 0.4 % miss rate per token compounds: the outputs drift within about 20 to 30 tokens.
 
 Data: `experiments/e14/`; prototypes `tools/vocab_tree.py` (clusters, bounds), `tools/vocab_mip.py` (low rank).
+
+Sources for the methods named here: [references.md](references.md).
