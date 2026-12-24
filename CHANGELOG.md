@@ -22,7 +22,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Spec section 9: KL is additive over factors; Sobol (E4) is not necessary.
 - Spec section 10 and experiment E7: planned factor `mul` (Mitchell and L-Mul multiply in the dot products) for hardware without an FPU.
 
-- E5 timing (single thread, pinned, interleaved): the free bundle cuts prefill 7.3 % on the scalar path and 2.0 % on AVX2; decode does not change (memory-bound).
+- E5 timing (single thread, pinned, interleaved, 2 repetitions): the free bundle cuts the time of the approximated operations from 500 to 228 us/token on the scalar path and from 169 to 130 us/token on AVX2, with KL 4e-7 and 5/5 identical generations. Total prefill changes by -7 % (scalar) and -2 % (AVX2), but background load moves the total by up to 6 %. Decode does not change (memory-bound).
 - `gpu/q3gpu.cu`, `gpu/compat.h`, `gpu/run_safe.sh`: one-source HIP/CUDA benchmark of all levels and fused kernels (E9). Make targets `q3gpu-hip`, `q3gpu-cuda`.
 - E9 preliminary MI50 results (shared GPU), spec section 11.
 
