@@ -35,7 +35,7 @@ Keys and values in block-32 int8 or int4 (one scale for each 32 values of a head
 
 Prediction: int8 1e-4 to 1e-3 (held for old context), int4 about 1e-2 (failed: 4e-2 to 9e-2).
 
-The same int8 format costs 6 to 60 times more when it also covers the most recent 128 tokens: the precision of near context matters, the precision of distant context does not. This is the attention version of Quake's cheaper rendering for distant models. It cuts the memory of the old part of the KV cache 4x (int8 against fp32) for long contexts.
+The same int8 format costs 6 to 60 times more when it also covers the most recent 128 tokens: the precision of near context matters, the precision of distant context does not. This is the attention version of Quake's cheaper rendering for distant models. KV-cache quantization itself is established ([KIVI](https://arxiv.org/abs/2402.02750) quantizes the cache to 2 bits with per-channel keys and per-token values); the measurement here is the difference between old and recent context. It cuts the memory of the old part of the KV cache 4x (int8 against fp32) for long contexts.
 
 Note: the chat prompts plus 64 generated tokens are shorter than 128 tokens, so the generation check does not reach the "older than 128" region; the KL from the 1.8k-token text does.
 

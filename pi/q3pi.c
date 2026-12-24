@@ -9,9 +9,13 @@
  *       sin, cos   : quadrant reduction + Taylor 7/8         (poly_hi)
  *   - optional LM-head culling: the vocabulary is stored in cluster order, so the
  *     best clusters are one contiguous read each (E14)
+ *   - optional draft and verify (E19): a small draft model proposes K tokens, the
+ *     model checks K + 1 positions with one read of each weight row; greedy output
+ *     is the same as the model alone
  * Plain C99. -fopenmp spreads the matrix-vector products over cores.
  *
  * usage: q3pi MODEL.q3pi [--prompts FILE] [--n N] [--cull F] [--ctx N] [--out FILE]
+ *             [--draft DRAFT.q3pi --k K]
  *   --prompts: token ids, one prompt per line (default: data/prompts.ids)
  *   --cull F : score only the best clusters up to share F of the vocabulary (0 = all)
  */
@@ -29,6 +33,8 @@
 #ifdef _OPENMP
 #include <omp.h>
 #endif
+
+#define KMAX 9   /* most positions in one batched step (draft K + 1) */
 
 /* ---------- model ---------- */
 typedef struct { const uint8_t *p; int rows, cols; } qmat_t;   /* Q8_0: rows x cols/32 blocks of 34 bytes */
@@ -226,7 +232,33 @@ static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t 
 }
 static void matvec(float *y, const qmat_t *W, const int8_t *xq, const float *xd) { matvec_rows(y, W, 0, W->rows, xq, xd); }
 
-/* ---------- state ---------- */
+/* Y[t][r] for n positions: each weight row is read once and used for all n
+ * activation vectors (xq[t] has W->cols values, xd[t] W->cols/32 scales). The
+ * arithmetic for each (t, r) is the same as matvec_rows, so results are identical. */
+static void matmul_n(float *Y, const qmat_t *W, const int8_t *xq, const float *xd, int n) {
+    int nb = W->cols / 32, rows = W->rows;
+#pragma omp parallel for schedule(static) if (rows >= 256)
+    for (int r = 0; r < rows; r++) {
+        const uint8_t *row = W->p + (size_t)r * nb * 34;
+        float acc[KMAX] = {0};
+        for (int b = 0; b < nb; b++) {
+            const uint8_t *blk = row + b * 34;
+            uint16_t hs;
+            memcpy(&hs, blk, 2);
+            const int8_t *q = (const int8_t *)(blk + 2);
+            float dw = H2F[hs];
+            for (int t = 0; t < n; t++) {
+                const int8_t *xb = xq + (size_t)t * W->cols + b * 32;
+                int32_t s = 0;
+                for (int i = 0; i < 32; i++) s += (int32_t)q[i] * xb[i];
+                acc[t] += dw * xd[(size_t)t * nb + b] * (float)s;
+            }
+        }
+        for (int t = 0; t < n; t++) Y[(size_t)t * rows + r] = acc[t];
+    }
+}
+
+/* ---------- state (buffers hold up to KMAX positions) ---------- */
 static int CTX = 1024;
 static float *X, *Hb, *Q, *K, *Vv, *ATT, *O, *G, *U, *SC, *Kc, *Vc, *LOG, *CS;
 static int8_t *XQ;
@@ -234,13 +266,28 @@ static float *XD;
 
 static void state_alloc(void) {
     int m = FF > QD ? FF : QD;
-    X = malloc(4 * D); Hb = malloc(4 * D); O = malloc(4 * D);
-    Q = malloc(4 * QD); ATT = malloc(4 * QD); K = malloc(4 * KVD); Vv = malloc(4 * KVD);
-    G = malloc(4 * FF); U = malloc(4 * FF); SC = malloc(4 * CTX);
-    XQ = malloc(m); XD = malloc(4 * (m / 32));
+    X = malloc(4 * D * KMAX); Hb = malloc(4 * D * KMAX); O = malloc(4 * D * KMAX);
+    Q = malloc(4 * QD * KMAX); ATT = malloc(4 * QD * KMAX); K = malloc(4 * KVD * KMAX); Vv = malloc(4 * KVD * KMAX);
+    G = malloc(4 * FF * KMAX); U = malloc(4 * FF * KMAX); SC = malloc(4 * CTX);
+    XQ = malloc((size_t)m * KMAX); XD = malloc(4 * (m / 32) * KMAX);
     Kc = malloc((size_t)NL * CTX * KVD * 4); Vc = malloc((size_t)NL * CTX * KVD * 4);
     LOG = malloc((size_t)4 * V); CS = malloc((size_t)4 * NCLU);
 }
+
+/* ---------- two models in one process: the globals are swapped ---------- */
+#define MODEL_FIELDS(F) F(int, GEMMA) F(int, D) F(int, NL) F(int, NH) F(int, NKV) F(int, HD) F(int, FF) F(int, V) \
+    F(int, WINDOW) F(int, STOP0) F(int, STOP1) F(int, QD) F(int, KVD) F(int, NCLU) F(float, ROPE_L) F(float, ROPE_G) \
+    F(float, ASCALE) F(const int32_t *, TOK_OF) F(const int32_t *, POS_OF) F(const int32_t *, CSTART) \
+    F(const float *, CENT) F(const float *, LN_FINAL) F(qmat_t, EMB) F(qmat_t, LMH) F(layer_t *, L) \
+    F(float *, X) F(float *, Hb) F(float *, Q) F(float *, K) F(float *, Vv) F(float *, ATT) F(float *, O) \
+    F(float *, G) F(float *, U) F(float *, SC) F(float *, Kc) F(float *, Vc) F(float *, LOG) F(float *, CS) \
+    F(int8_t *, XQ) F(float *, XD)
+#define DECL_F(t, n) t n;
+typedef struct { MODEL_FIELDS(DECL_F) } model_t;
+#define SAVE_F(t, n) m->n = n;
+#define LOAD_F(t, n) n = m->n;
+static void model_save(model_t *m) { MODEL_FIELDS(SAVE_F) }
+static void model_use(const model_t *m) { MODEL_FIELDS(LOAD_F) }
 
 static void rope(float *v, int pos, float base) {
     int h = HD / 2;
@@ -256,83 +303,20 @@ static void rope(float *v, int pos, float base) {
 
 static float g_cull;   /* share of the vocabulary to score; 0 = all */
 
-/* One token at position pos. Returns the greedy next token. */
-static int step(int tok, int pos) {
-    /* embedding row (vocabulary-sorted file) */
-    {
-        const uint8_t *row = EMB.p + (size_t)POS_OF[tok] * (D / 32) * 34;
-        float sc = GEMMA ? sqrtf((float)D) : 1.0f;
-        for (int b = 0; b < D / 32; b++) {
-            uint16_t hs;
-            memcpy(&hs, row + b * 34, 2);
-            const int8_t *q = (const int8_t *)(row + b * 34 + 2);
-            for (int i = 0; i < 32; i++) X[b * 32 + i] = (float)q[i] * H2F[hs] * sc;
-        }
-    }
-    for (int l = 0; l < NL; l++) {
-        layer_t *y = &L[l];
-        int glob = !GEMMA || l % 6 == 5;
-        rmsnorm(Hb, X, y->ln_in, D);
-        quant_act(Hb, D, XQ, XD);
-        matvec(Q, &y->wq, XQ, XD); matvec(K, &y->wk, XQ, XD); matvec(Vv, &y->wv, XQ, XD);
-        for (int h = 0; h < NH; h++) rmsnorm(Q + h * HD, Q + h * HD, y->qn, HD);
-        for (int h = 0; h < NKV; h++) rmsnorm(K + h * HD, K + h * HD, y->kn, HD);
-        float base = glob ? ROPE_G : ROPE_L;
-        for (int h = 0; h < NH; h++) rope(Q + h * HD, pos, base);
-        for (int h = 0; h < NKV; h++) rope(K + h * HD, pos, base);
-        float *kc = Kc + (size_t)l * CTX * KVD, *vc = Vc + (size_t)l * CTX * KVD;
-        memcpy(kc + (size_t)pos * KVD, K, 4 * KVD);
-        memcpy(vc + (size_t)pos * KVD, Vv, 4 * KVD);
-        int lo = (!glob && WINDOW && pos - WINDOW + 1 > 0) ? pos - WINDOW + 1 : 0, n = pos - lo + 1;
-        for (int h = 0; h < NH; h++) {
-            const float *q = Q + h * HD;
-            int kvh = h / (NH / NKV);
-            float m = -INFINITY;
-            for (int j = 0; j < n; j++) {
-                const float *kr = kc + (size_t)(lo + j) * KVD + kvh * HD;
-                float s = 0;
-                for (int i = 0; i < HD; i++) s += q[i] * kr[i];
-                SC[j] = s * ASCALE;
-                if (SC[j] > m) m = SC[j];
-            }
-            float sum = 0;
-            for (int j = 0; j < n; j++) { SC[j] = exp_tab(SC[j] - m); sum += SC[j]; }
-            float inv = rcp_tab(sum);
-            float *out = ATT + h * HD;
-            for (int i = 0; i < HD; i++) out[i] = 0;
-            for (int j = 0; j < n; j++) {
-                const float *vr = vc + (size_t)(lo + j) * KVD + kvh * HD;
-                float p = SC[j] * inv;
-                for (int i = 0; i < HD; i++) out[i] += p * vr[i];
-            }
-        }
-        quant_act(ATT, QD, XQ, XD);
-        matvec(O, &y->wo, XQ, XD);
-        if (GEMMA) rmsnorm(O, O, y->ln_pa, D);
-        for (int i = 0; i < D; i++) X[i] += O[i];
-        rmsnorm(Hb, X, GEMMA ? y->ln_pf : y->ln_pa, D);
-        quant_act(Hb, D, XQ, XD);
-        matvec(G, &y->wg, XQ, XD); matvec(U, &y->wu, XQ, XD);
-        for (int i = 0; i < FF; i++) G[i] = act_tab(G[i]) * U[i];
-        quant_act(G, FF, XQ, XD);
-        matvec(O, &y->wd, XQ, XD);
-        if (GEMMA) rmsnorm(O, O, y->ln_ff, D);
-        for (int i = 0; i < D; i++) X[i] += O[i];
-    }
-    rmsnorm(Hb, X, LN_FINAL, D);
-    quant_act(Hb, D, XQ, XD);
-    /* LM head over the vocabulary-sorted rows; greedy needs the argmax only */
+/* Greedy argmax of the LM head for the normed hidden state already quantized in
+ * xq, xd (one position). Returns the vocabulary-sorted index. */
+static int lm_argmax(const float *hn, const int8_t *xq, const float *xd) {
     int best = 0;
     float bv = -INFINITY;
     if (g_cull <= 0) {
-        matvec(LOG, &LMH, XQ, XD);
+        matvec(LOG, &LMH, xq, xd);
         for (int i = 0; i < V; i++) if (LOG[i] > bv) { bv = LOG[i]; best = i; }
     } else {
         int want = (int)(g_cull * V), got = 0;
         for (int c = 0; c < NCLU; c++) {
             float s = 0;
             const float *ce = CENT + (size_t)c * D;
-            for (int i = 0; i < D; i++) s += ce[i] * Hb[i];
+            for (int i = 0; i < D; i++) s += ce[i] * hn[i];
             CS[c] = s;
         }
         while (got < want) {
@@ -341,14 +325,100 @@ static int step(int tok, int pos) {
             CS[c] = -INFINITY;
             int r0 = CSTART[c], r1 = CSTART[c + 1];
             if (r1 > r0) {
-                matvec_rows(LOG, &LMH, r0, r1, XQ, XD);
+                matvec_rows(LOG, &LMH, r0, r1, xq, xd);
                 for (int i = 0; i < r1 - r0; i++) if (LOG[i] > bv) { bv = LOG[i]; best = r0 + i; }
             }
             got += r1 - r0;
         }
     }
-    return TOK_OF[best];
+    return best;
 }
+
+/* n tokens at positions pos0 .. pos0+n-1 (n <= KMAX), causal. out[t] = the greedy
+ * token after position pos0+t. Each weight row is read once for all n positions. */
+static void step_multi(const int *toks, int n, int pos0, int *out) {
+    float sc_emb = GEMMA ? sqrtf((float)D) : 1.0f;
+    for (int t = 0; t < n; t++) {
+        const uint8_t *row = EMB.p + (size_t)POS_OF[toks[t]] * (D / 32) * 34;
+        for (int b = 0; b < D / 32; b++) {
+            uint16_t hs;
+            memcpy(&hs, row + b * 34, 2);
+            const int8_t *q = (const int8_t *)(row + b * 34 + 2);
+            for (int i = 0; i < 32; i++) X[(size_t)t * D + b * 32 + i] = (float)q[i] * H2F[hs] * sc_emb;
+        }
+    }
+#define QA(src, len) for (int t = 0; t < n; t++) quant_act((src) + (size_t)t * (len), len, XQ + (size_t)t * (len), XD + (size_t)t * ((len) / 32))
+    for (int l = 0; l < NL; l++) {
+        layer_t *y = &L[l];
+        int glob = !GEMMA || l % 6 == 5;
+        for (int t = 0; t < n; t++) rmsnorm(Hb + (size_t)t * D, X + (size_t)t * D, y->ln_in, D);
+        QA(Hb, D);
+        matmul_n(Q, &y->wq, XQ, XD, n); matmul_n(K, &y->wk, XQ, XD, n); matmul_n(Vv, &y->wv, XQ, XD, n);
+        float base = glob ? ROPE_G : ROPE_L;
+        float *kc = Kc + (size_t)l * CTX * KVD, *vc = Vc + (size_t)l * CTX * KVD;
+        for (int t = 0; t < n; t++) {
+            float *qt = Q + (size_t)t * QD, *kt = K + (size_t)t * KVD;
+            for (int h = 0; h < NH; h++) rmsnorm(qt + h * HD, qt + h * HD, y->qn, HD);
+            for (int h = 0; h < NKV; h++) rmsnorm(kt + h * HD, kt + h * HD, y->kn, HD);
+            for (int h = 0; h < NH; h++) rope(qt + h * HD, pos0 + t, base);
+            for (int h = 0; h < NKV; h++) rope(kt + h * HD, pos0 + t, base);
+            memcpy(kc + (size_t)(pos0 + t) * KVD, kt, 4 * KVD);
+            memcpy(vc + (size_t)(pos0 + t) * KVD, Vv + (size_t)t * KVD, 4 * KVD);
+        }
+        for (int t = 0; t < n; t++) {
+            int pos = pos0 + t;
+            int lo = (!glob && WINDOW && pos - WINDOW + 1 > 0) ? pos - WINDOW + 1 : 0, nk = pos - lo + 1;
+            for (int h = 0; h < NH; h++) {
+                const float *q = Q + (size_t)t * QD + h * HD;
+                int kvh = h / (NH / NKV);
+                float m = -INFINITY;
+                for (int j = 0; j < nk; j++) {
+                    const float *kr = kc + (size_t)(lo + j) * KVD + kvh * HD;
+                    float s = 0;
+                    for (int i = 0; i < HD; i++) s += q[i] * kr[i];
+                    SC[j] = s * ASCALE;
+                    if (SC[j] > m) m = SC[j];
+                }
+                float sum = 0;
+                for (int j = 0; j < nk; j++) { SC[j] = exp_tab(SC[j] - m); sum += SC[j]; }
+                float inv = rcp_tab(sum);
+                float *o = ATT + (size_t)t * QD + h * HD;
+                for (int i = 0; i < HD; i++) o[i] = 0;
+                for (int j = 0; j < nk; j++) {
+                    const float *vr = vc + (size_t)(lo + j) * KVD + kvh * HD;
+                    float p = SC[j] * inv;
+                    for (int i = 0; i < HD; i++) o[i] += p * vr[i];
+                }
+            }
+        }
+        QA(ATT, QD);
+        matmul_n(O, &y->wo, XQ, XD, n);
+        for (int t = 0; t < n; t++) {
+            float *ot = O + (size_t)t * D, *xt = X + (size_t)t * D;
+            if (GEMMA) rmsnorm(ot, ot, y->ln_pa, D);
+            for (int i = 0; i < D; i++) xt[i] += ot[i];
+            rmsnorm(Hb + (size_t)t * D, xt, GEMMA ? y->ln_pf : y->ln_pa, D);
+        }
+        QA(Hb, D);
+        matmul_n(G, &y->wg, XQ, XD, n); matmul_n(U, &y->wu, XQ, XD, n);
+        for (size_t i = 0; i < (size_t)n * FF; i++) G[i] = act_tab(G[i]) * U[i];
+        QA(G, FF);
+        matmul_n(O, &y->wd, XQ, XD, n);
+        for (int t = 0; t < n; t++) {
+            float *ot = O + (size_t)t * D, *xt = X + (size_t)t * D;
+            if (GEMMA) rmsnorm(ot, ot, y->ln_ff, D);
+            for (int i = 0; i < D; i++) xt[i] += ot[i];
+        }
+    }
+#undef QA
+    for (int t = 0; t < n; t++) {
+        rmsnorm(Hb, X + (size_t)t * D, LN_FINAL, D);
+        quant_act(Hb, D, XQ, XD);
+        out[t] = TOK_OF[lm_argmax(Hb, XQ, XD)];
+    }
+}
+
+static int step(int tok, int pos) { int o; step_multi(&tok, 1, pos, &o); return o; }
 
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 
@@ -367,48 +437,92 @@ static int read_line(FILE *f, int *ids, int max) {
 
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: q3pi MODEL.q3pi [--prompts FILE] [--n N] [--cull F] [--ctx N] [--out FILE]\n"); return 2; }
-    const char *prompts = "data/prompts.ids", *outp = NULL;
-    int ngen = 64;
+    const char *prompts = "data/prompts.ids", *outp = NULL, *draftp = NULL;
+    int ngen = 64, kdraft = 3;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--prompts") && i + 1 < argc) prompts = argv[++i];
         else if (!strcmp(argv[i], "--n") && i + 1 < argc) ngen = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--cull") && i + 1 < argc) g_cull = (float)atof(argv[++i]);
         else if (!strcmp(argv[i], "--ctx") && i + 1 < argc) CTX = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) outp = argv[++i];
+        else if (!strcmp(argv[i], "--draft") && i + 1 < argc) draftp = argv[++i];
+        else if (!strcmp(argv[i], "--k") && i + 1 < argc) kdraft = atoi(argv[++i]);
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
     }
     double t0 = now();
     h2f_init();
+    static model_t mt, md;
+    if (kdraft < 1) kdraft = 1;
+    if (kdraft > KMAX - 1) kdraft = KMAX - 1;
+    if (draftp) {   /* the draft and the model must share the vocabulary and the architecture family */
+        load(draftp); state_alloc(); model_save(&md);
+    }
     load(argv[1]);
     math_init();
     state_alloc();
-    fprintf(stderr, "loaded %s: %s D=%d layers=%d V=%d in %.2f s\n", argv[1], GEMMA ? "gemma3" : "qwen3", D, NL, V, now() - t0);
+    model_save(&mt);
+    fprintf(stderr, "loaded %s: %s D=%d layers=%d V=%d in %.2f s%s\n", argv[1], GEMMA ? "gemma3" : "qwen3", D, NL, V,
+            now() - t0, draftp ? " (with draft)" : "");
     FILE *pf = fopen(prompts, "r");
     if (!pf) { perror(prompts); return 1; }
     FILE *of = outp ? fopen(outp, "w") : stdout;
     static int ids[4096];
     int n, np = 0;
     double tp = 0, td = 0;
-    long npre = 0, ndec = 0;
-    while ((n = read_line(pf, ids, 4096 - ngen)) > 0) {
+    long npre = 0, ndec = 0, nsteps = 0, nacc = 0;
+    while ((n = read_line(pf, ids, 4096 - ngen - KMAX)) > 0) {
         double a = now();
         int nx = 0;
+        model_use(&mt);
         for (int i = 0; i < n; i++) nx = step(ids[i], i);   /* prompt, one token at a time */
+        if (draftp) { model_use(&md); for (int i = 0; i < n; i++) step(ids[i], i); }
         double b = now();
         tp += b - a; npre += n;
-        int pos = n;
-        for (int g = 0; g < ngen; g++) {
-            fprintf(of, "%d ", nx);
-            if (nx == STOP0 || nx == STOP1 || g == ngen - 1) break;
-            nx = step(nx, pos++);
-            ndec++;
+        int pos = n, g = 0, done = 0;
+        if (!draftp) {
+            for (g = 0; g < ngen; g++) {
+                fprintf(of, "%d ", nx);
+                if (nx == STOP0 || nx == STOP1 || g == ngen - 1) break;
+                nx = step(nx, pos++);
+                ndec++;
+            }
+        } else {
+            /* nx: the next token (decided, not yet in either cache), at position pos */
+            while (!done) {
+                fprintf(of, "%d ", nx);
+                g++;
+                if (nx == STOP0 || nx == STOP1 || g >= ngen) break;
+                int d[KMAX], seq[KMAX], pr[KMAX];
+                model_use(&md);
+                d[0] = step(nx, pos);
+                for (int k = 1; k < kdraft; k++) d[k] = step(d[k - 1], pos + k);
+                seq[0] = nx;
+                for (int k = 0; k < kdraft; k++) seq[k + 1] = d[k];
+                model_use(&mt);
+                step_multi(seq, kdraft + 1, pos, pr);   /* pr[k] = the model's token after seq[k] */
+                int acc = 0;
+                while (acc < kdraft && d[acc] == pr[acc]) acc++;
+                nsteps++; nacc += acc;
+                for (int k = 0; k < acc && !done; k++) {
+                    fprintf(of, "%d ", d[k]);
+                    g++;
+                    if (d[k] == STOP0 || d[k] == STOP1 || g >= ngen) done = 1;
+                }
+                if (done) break;
+                if (acc == kdraft) { model_use(&md); step(d[kdraft - 1], pos + kdraft); }   /* the draft catches up */
+                pos += acc + 1;
+                nx = pr[acc];
+                ndec += acc + 1;
+            }
         }
         td += now() - b;
         fprintf(of, "\n");
         fflush(of);
         np++;
     }
-    fprintf(stderr, "prompts %d: prompt %.1f tok/s, decode %.2f tok/s (%.1f ms/token), cull %.2f\n",
+    fprintf(stderr, "prompts %d: prompt %.1f tok/s, decode %.2f tok/s (%.1f ms/token), cull %.2f",
             np, npre / tp, ndec / td, 1000.0 * td / (ndec ? ndec : 1), g_cull);
+    if (draftp) fprintf(stderr, ", draft k=%d accepted %.2f per step", kdraft, nsteps ? (double)nacc / nsteps : 0);
+    fprintf(stderr, "\n");
     return 0;
 }

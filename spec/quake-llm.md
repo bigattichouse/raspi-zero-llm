@@ -256,3 +256,4 @@ Factors attcull (off, t20, t16, t12, t8, t4: drop keys with score < max - T) and
 ## 18. Draft and verify (E19, 2026-12-24)
 
 Qwen3-0.6B as draft for Qwen3-1.7B (same tokenizer). Acceptance alpha: 0.674 on the eval text, 0.827 on the target's own greedy answers. Bandwidth-bound speedup estimate E*B_t/(B_t + K*B_d) with Q8_0 sizes: 1.26x (K=2) and 1.51x (K=3). Prompt lookup accepts 1.6 % to 9.7 % of positions on the eval text. Prediction (alpha 0.7-0.8, 1.2x-1.4x): alpha slightly lower on the eval text, speedup inside the range. See docs/speculative.md.
+- E19b, implemented in pi/q3pi.c (--draft, --k; matmul_n reads each weight row once for K+1 positions): outputs bit-identical to the model alone (K = 2, 3, 4; 1 and 8 threads); accepted 1.93 per step at K = 3. Decode slower on x86: 5.40 -> 3.70 tok/s (1 thread), 14.73 -> 12.24 (8 threads). The q3pi int8 kernel is compute-bound; the gain needs a SIMD int8 dot product that makes memory the limit.

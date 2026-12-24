@@ -21,9 +21,9 @@ Errors are exhaustive over all 65,536 int8 pairs (`potato/host_test.c`). The qua
 
 ## Why
 
-- **Quarter squares are an exact identity:** a·b = ⌊(a+b)²/4⌋ − ⌊(a−b)²/4⌋, so two table reads and two subtractions replace the multiply. This is a classic 8-bit-era method.
+- **Quarter squares are an exact identity:** a·b = ⌊(a+b)²/4⌋ − ⌊(a−b)²/4⌋, so two table reads and two subtractions replace the multiply. Tables of quarter squares were published by Ludolff (1690), Voisin (1817) and Leslie (1820) as an alternative to logarithms ([Wikipedia](https://en.wikipedia.org/wiki/Multiplication_table)), and the method was used again on 8-bit microcomputers.
 - **The log-domain methods need shifts by a variable amount.** AVR shifts one bit per instruction, so `1 << k` is a loop. In hardware, a barrel shifter is cheap and a multiplier array is not, so the iterative log multiplier is a hardware method.
-- **A hardware multiplier beats every trick.** With MULS, the C multiply is the fastest method.
+- **A hardware multiplier beats every trick.** With MULS (8 × 8 bits in 2 cycles, [AVR instruction set](https://en.wikipedia.org/wiki/Atmel_AVR_instruction_set)), the C multiply is the fastest method.
 
 ## What this means for "Quake math" on weak hardware
 

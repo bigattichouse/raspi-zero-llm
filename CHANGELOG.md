@@ -57,6 +57,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - E19 speculative-decoding analysis (`tools/spec_decode.py`, `docs/speculative.md`): Qwen3-0.6B drafting for Qwen3-1.7B, alpha 0.83 on the target's own answers, estimated 1.5x bandwidth-bound decode.
 
+- `pi/q3pi.c --draft --k`: lossless draft and verify (two models in one process, batched verify with one read of each weight row). Output identical to the model alone; slower on x86 because the int8 kernel is compute-bound.
+- `docs/references.md`: sources for speculative decoding, prompt lookup, KIVI, the Gemma 3 report, quarter squares, AVR MUL timing, Pi bandwidth, and the tools.
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.

@@ -13,6 +13,14 @@ Each method this project implements or compares against, with its source. Game-e
 | fp16 lookup table for GELU | gelu level f16tab | the ggml CPU backend (GGML_GELU_FP16) in [llama.cpp](https://github.com/ggml-org/llama.cpp) |
 | Q8_0 / Q4_0 block quantization | weight levels q8_0, q4_0; activation level q8b32 | the ggml block formats in [llama.cpp](https://github.com/ggml-org/llama.cpp) |
 | Design of experiments (Morris, Sobol, Taguchi) | E3 screen | [robust](https://github.com/bigattichouse/robust) |
+| Speculative decoding (draft and verify) | E19, `pi/q3pi.c --draft` | Leviathan, Kalman, Matias, "Fast Inference from Transformers via Speculative Decoding", ICML 2023, [arXiv 2211.17192](https://arxiv.org/abs/2211.17192); Chen et al., "Accelerating Large Language Model Decoding with Speculative Sampling", [arXiv 2302.01318](https://arxiv.org/abs/2302.01318) |
+| Prompt lookup decoding | E19 (n-gram draft) | Saxena, [prompt-lookup-decoding](https://github.com/apoorvumang/prompt-lookup-decoding) (2023) |
+| KV-cache quantization | E18 comparison | Liu et al., "KIVI: A Tuning-Free Asymmetric 2bit Quantization for KV Cache", ICML 2024, [arXiv 2402.02750](https://arxiv.org/abs/2402.02750) |
+| Gemma 3 architecture (5 local sliding-window layers for each global layer; RoPE bases 10k / 1M) | engine, `is_global` | Gemma Team, "Gemma 3 Technical Report", [arXiv 2503.19786](https://arxiv.org/abs/2503.19786). The report gives a local span of 1,024 tokens; the 270M config in this repository has `sliding_window: 512`, which the engine uses. |
+| Quarter-square multiplication | E11, `potato/` | [Multiplication table: quarter squares (Wikipedia)](https://en.wikipedia.org/wiki/Multiplication_table); tables by Ludolff (1690), Voisin (1817), Leslie (1820) |
+| AVR MUL timing (8 × 8 → 16 bits in 2 cycles; not on every ATtiny) | E11 baseline | [AVR instruction set (Wikipedia)](https://en.wikipedia.org/wiki/Atmel_AVR_instruction_set); [Atmel AVR Instruction Set Manual](https://web.engr.oregonstate.edu/~jangha/ece375/pdf/atmel-0856-avr-instruction-set-manual.pdf) |
+| Raspberry Pi memory bandwidth (tinymembench memcpy) | `pi/README.md` performance model | [Digi-Key forum: Raspberry Pi 5 vs. other models, memory tests](https://forum.digikey.com/t/raspberry-pi-5-vs-other-models-memory-tests/53453); [tinymembench, BCM2835](https://github.com/ssvb/tinymembench/wiki/Raspberry-Pi-(BCM2835)) |
+| Tools | build and measurement | [OpenBLAS](https://github.com/OpenMathLib/OpenBLAS), glibc libmvec, [simavr](https://github.com/buserror/simavr), [Zig](https://ziglang.org) (`zig cc` cross-compiler), [Hugging Face transformers](https://github.com/huggingface/transformers) |
 
 ## Cross-checks against the sources
 
