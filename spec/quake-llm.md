@@ -159,6 +159,15 @@ Requirements (draft):
 - R11. The accumulation shall stay fp32 addition. Only the multiply changes.
 - R12. The engine shall report the integer and float operation counts for each token, so that the speed on a target without an FPU can be estimated.
 
+Result E7 (2026-12-24, 8 threads, all with --gen):
+- The kernel check `mul=custom` (q3 kernel, exact multiply) gives KL 1.6e-9: the noise floor.
+- mitchell, all sites: KL 9.0e-2, top-1 86.8 %. lmul, all sites: KL 6.5e-2, top-1 88.9 %.
+- Each site alone (mitchell / lmul): proj 4.6e-2 / 3.7e-2, attn 2.6e-2 / 1.7e-2, ffmul 6.9e-3 / 7.8e-3, lmhead 1.3e-2 / 1.3e-2.
+- The site KLs add up: mitchell sum 0.0905, measured all-sites 0.0902.
+- mitchell in the LM head gives ppl_ratio 0.940: the -3.8 % bias shrinks the logits, which acts as temperature 1.04 (see section 9). lmul removes the bias (ppl_ratio 1.024).
+- Conclusion: one-step log multiply is not close enough. It is like quake0 (no Newton step).
+- Next: levels `ilm1`, `ilm2`, the iterative logarithmic multiplier (Babic et al. 2011). It adds back the dropped mantissa cross term with Mitchell again, with shifts and adds only. This is the Newton step of the multiply.
+
 Expectation on this x86 CPU: slower than FMA (AVX2 does a fused multiply-add in one instruction). On x86 this experiment measures only quality. The speed claim needs a target without an FPU (for example RP2040 or Cortex-M0) or an operation-count model.
 
 ## 11. GPU test (E9, 2026-12-24, preliminary)

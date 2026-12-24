@@ -219,21 +219,86 @@ static void load_model(const char *dir) {
 
 /* ---------- kernels with fixed code (same for all configurations) ---------- */
 
-/* Y[T x out] = X[T x in] * W[out x in]^T */
-static void matmul(float *Y, const float *X, const float *W, int T, int in, int out) {
-    TB();
-    if (T == 1)   /* decode: sgemm with M = 1 does not use the GEMV kernel */
-        gemv1(out, in, W, X, Y);
-    else
-        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, T, out, in, 1.0f, X, in, W, in, 0.0f, Y, out);
-    TE(TC_MATMUL);
-}
-
 static inline float hsum256(__m256 v) {
     __m128 s = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
     s = _mm_add_ps(s, _mm_movehl_ps(s, s));
     s = _mm_add_ss(s, _mm_movehdup_ps(s));
     return _mm_cvtss_f32(s);
+}
+
+/* ---------- factor mul: sites and the q3 matmul kernel ---------- */
+enum { SITE_PROJ, SITE_ATTN, SITE_FFMUL, SITE_LMHEAD, NSITE };
+static const char *const SITE_NAMES[NSITE] = {"proj", "attn", "ffmul", "lmhead"};
+static int g_site[NSITE] = {1, 1, 1, 1};
+
+/* Q3_MUL_SITES: comma list of proj, attn, ffmul, lmhead (default: all). */
+static void sites_from_env(void) {
+    const char *v = getenv("Q3_MUL_SITES");
+    if (!v || !*v) return;
+    for (int k = 0; k < NSITE; k++) g_site[k] = strstr(v, SITE_NAMES[k]) != NULL;
+}
+
+static inline int mul_on(int site) { return Q3.lv[F_MUL] != MUL_EXACT && g_site[site]; }
+
+/* Y[T x out] = X[T x in] * W[out x in]^T with the q3 kernel. Tiles of 16
+ * tokens x 16 outputs; each W row is used for 4 tokens at a time. The
+ * multiply is exact (custom) or approximate (mitchell, lmul). The sum is
+ * fp32 addition in all cases (R11). Requires in % 8 == 0. */
+#define QT 16
+#define QO 16
+static void qmatmul(float *Y, const float *X, const float *W, int T, int in, int out, int lv) {
+    const __m256i bias = _mm256_set1_epi32(mul_bias(lv));
+    const int approx = lv >= MUL_MITCHELL;
+    int ntb = (T + QT - 1) / QT, nob = (out + QO - 1) / QO;
+#pragma omp parallel for schedule(dynamic, 4)
+    for (long task = 0; task < (long)ntb * nob; task++) {
+        int t_lo = (int)(task % ntb) * QT, o_lo = (int)(task / ntb) * QO;
+        int t_hi = t_lo + QT < T ? t_lo + QT : T, o_hi = o_lo + QO < out ? o_lo + QO : out;
+        for (int o = o_lo; o < o_hi; o++) {
+            const float *w = W + (size_t)o * in;
+            for (int t = t_lo; t < t_hi; t += 4) {
+                int nt = t_hi - t < 4 ? t_hi - t : 4;
+                const float *x0 = X + (size_t)t * in;
+                __m256 a0 = _mm256_setzero_ps(), a1 = a0, a2 = a0, a3 = a0;
+                if (approx) {
+                    for (int i = 0; i < in; i += 8) {
+                        __m256 wv = _mm256_loadu_ps(w + i);
+                        a0 = _mm256_add_ps(a0, mul_approx_v(_mm256_loadu_ps(x0 + i), wv, bias));
+                        if (nt > 1) a1 = _mm256_add_ps(a1, mul_approx_v(_mm256_loadu_ps(x0 + in + i), wv, bias));
+                        if (nt > 2) a2 = _mm256_add_ps(a2, mul_approx_v(_mm256_loadu_ps(x0 + 2 * in + i), wv, bias));
+                        if (nt > 3) a3 = _mm256_add_ps(a3, mul_approx_v(_mm256_loadu_ps(x0 + 3 * in + i), wv, bias));
+                    }
+                } else {
+                    for (int i = 0; i < in; i += 8) {
+                        __m256 wv = _mm256_loadu_ps(w + i);
+                        a0 = _mm256_fmadd_ps(_mm256_loadu_ps(x0 + i), wv, a0);
+                        if (nt > 1) a1 = _mm256_fmadd_ps(_mm256_loadu_ps(x0 + in + i), wv, a1);
+                        if (nt > 2) a2 = _mm256_fmadd_ps(_mm256_loadu_ps(x0 + 2 * in + i), wv, a2);
+                        if (nt > 3) a3 = _mm256_fmadd_ps(_mm256_loadu_ps(x0 + 3 * in + i), wv, a3);
+                    }
+                }
+                Y[(size_t)t * out + o] = hsum256(a0);
+                if (nt > 1) Y[(size_t)(t + 1) * out + o] = hsum256(a1);
+                if (nt > 2) Y[(size_t)(t + 2) * out + o] = hsum256(a2);
+                if (nt > 3) Y[(size_t)(t + 3) * out + o] = hsum256(a3);
+            }
+        }
+    }
+}
+
+/* Y[T x out] = X[T x in] * W[out x in]^T */
+static void matmul(float *Y, const float *X, const float *W, int T, int in, int out) {
+    TB();
+    if (mul_on(SITE_PROJ)) {
+        qmatmul(Y, X, W, T, in, out, Q3.lv[F_MUL]);
+        TE(TC_MATMUL);
+        return;
+    }
+    if (T == 1)   /* decode: sgemm with M = 1 does not use the GEMV kernel */
+        gemv1(out, in, W, X, Y);
+    else
+        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, T, out, in, 1.0f, X, in, W, in, 0.0f, Y, out);
+    TE(TC_MATMUL);
 }
 
 static inline float dot(const float *a, const float *b, int n) {
@@ -316,7 +381,17 @@ static void attend(float *out, const float *q, int l, int lo, int p) {
     const float *kc = M.kc[l] + (size_t)lo * HD, *vc = M.vc[l] + (size_t)lo * HD;
     {
         TB();
-        for (int j = 0; j < n; j++) sc[j] = dot(q, kc + (size_t)j * HD, HD) * 0.0625f;   /* 256^-0.5 */
+        if (mul_on(SITE_ATTN) && Q3.lv[F_MUL] >= MUL_MITCHELL) {
+            const __m256i bias = _mm256_set1_epi32(mul_bias(Q3.lv[F_MUL]));
+            for (int j = 0; j < n; j++) {
+                const float *kr = kc + (size_t)j * HD;
+                __m256 acc = _mm256_setzero_ps();
+                for (int i = 0; i < HD; i += 8)
+                    acc = _mm256_add_ps(acc, mul_approx_v(_mm256_loadu_ps(q + i), _mm256_loadu_ps(kr + i), bias));
+                sc[j] = hsum256(acc) * 0.0625f;
+            }
+        } else
+            for (int j = 0; j < n; j++) sc[j] = dot(q, kc + (size_t)j * HD, HD) * 0.0625f;   /* 256^-0.5 */
         TE(TC_ATTN_DOT);
     }
     {
@@ -336,11 +411,20 @@ static void attend(float *out, const float *q, int l, int lo, int p) {
         TB();
         __m256 acc[HD / 8];
         for (int i = 0; i < HD / 8; i++) acc[i] = _mm256_setzero_ps();
-        for (int j = 0; j < n; j++) {
-            __m256 pj = _mm256_set1_ps(sc[j]);
-            const float *vr = vc + (size_t)j * HD;
-            for (int i = 0; i < HD / 8; i++) acc[i] = _mm256_fmadd_ps(pj, _mm256_loadu_ps(vr + 8 * i), acc[i]);
-        }
+        if (mul_on(SITE_ATTN) && Q3.lv[F_MUL] >= MUL_MITCHELL) {
+            const __m256i bias = _mm256_set1_epi32(mul_bias(Q3.lv[F_MUL]));
+            for (int j = 0; j < n; j++) {
+                __m256 pj = _mm256_set1_ps(sc[j]);
+                const float *vr = vc + (size_t)j * HD;
+                for (int i = 0; i < HD / 8; i++)
+                    acc[i] = _mm256_add_ps(acc[i], mul_approx_v(pj, _mm256_loadu_ps(vr + 8 * i), bias));
+            }
+        } else
+            for (int j = 0; j < n; j++) {
+                __m256 pj = _mm256_set1_ps(sc[j]);
+                const float *vr = vc + (size_t)j * HD;
+                for (int i = 0; i < HD / 8; i++) acc[i] = _mm256_fmadd_ps(pj, _mm256_loadu_ps(vr + 8 * i), acc[i]);
+            }
         for (int i = 0; i < HD / 8; i++) _mm256_storeu_ps(out + 8 * i, acc[i]);
         TE(TC_ATTN_DOT);
     }
@@ -411,7 +495,12 @@ static void forward(const int *tok, int T, int pos0) {
         }
         {
             TB();
-            for (size_t i = 0; i < (size_t)T * FF; i++) W.g[i] *= W.u[i];
+            if (mul_on(SITE_FFMUL) && Q3.lv[F_MUL] >= MUL_MITCHELL) {
+                const __m256i bias = _mm256_set1_epi32(mul_bias(Q3.lv[F_MUL]));
+                for (size_t i = 0; i < (size_t)T * FF; i += 8)   /* FF % 8 == 0 */
+                    _mm256_storeu_ps(W.g + i, mul_approx_v(_mm256_loadu_ps(W.g + i), _mm256_loadu_ps(W.u + i), bias));
+            } else
+                for (size_t i = 0; i < (size_t)T * FF; i++) W.g[i] *= W.u[i];
             TE(TC_OTHER);
         }
         matmul(W.o, W.g, L->wd, T, FF, D);
@@ -472,6 +561,11 @@ static void log_softmax(const float *z, float *lp, int *argmax) {
 
 static void lm_head(float *logits, const float *h, int T) {
     TB();
+    if (mul_on(SITE_LMHEAD)) {
+        qmatmul(logits, h, M.embed, T, D, V, Q3.lv[F_MUL]);
+        TE(TC_LMHEAD);
+        return;
+    }
     if (T == 1)
         gemv1(V, D, M.embed, h, logits);
     else
@@ -647,7 +741,10 @@ static void print_json(const metrics_t *m, int T, int threads) {
     printf("{\"config\":{");
     for (int f = 0; f < F_COUNT; f++)
         printf("%s\"%s\":\"%s\"", f ? "," : "", Q3_FACTOR_NAMES[f], Q3_LEVELS[f][Q3.lv[f]]);
-    printf("},\"tokens\":%d,\"threads\":%d,", T, threads);
+    printf("},\"mul_sites\":\"");
+    for (int k = 0, first = 1; k < NSITE; k++)
+        if (g_site[k]) { printf("%s%s", first ? "" : ",", SITE_NAMES[k]); first = 0; }
+    printf("\",\"tokens\":%d,\"threads\":%d,", T, threads);
     printf("\"kl_mean\":%.6e,\"kl_p99\":%.6e,\"kl_max\":%.6e,\"top1_agree\":%.6f,"
            "\"ppl\":%.6f,\"ppl_ref\":%.6f,\"ppl_ratio\":%.8f,\"lp_maxabs\":%.6e,",
            m->kl_mean, m->kl_p99, m->kl_max, m->top1_agree, m->ppl, m->ppl_ref,
@@ -739,6 +836,7 @@ int main(int argc, char **argv) {
 #undef NEXT
     }
     q3_cfg_from_env();
+    sites_from_env();
     if (make_ref)
         for (int f = 0; f < F_COUNT; f++)
             if (Q3.lv[f] != 0) { fprintf(stderr, "error: --make-ref needs all factors at level 0\n"); return 2; }

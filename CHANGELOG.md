@@ -26,6 +26,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `gpu/q3gpu.cu`, `gpu/compat.h`, `gpu/run_safe.sh`: one-source HIP/CUDA benchmark of all levels and fused kernels (E9). Make targets `q3gpu-hip`, `q3gpu-cuda`.
 - E9 preliminary MI50 results (shared GPU), spec section 11.
 
+- Factor `mul` (exact, custom, mitchell, lmul) with sites proj, attn, ffmul, lmhead (`Q3_MUL_SITES`), q3 AVX2 matmul kernel, and E7 results: KL 0.065 to 0.09 on all sites; site KLs add up. Spec section 10.
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.

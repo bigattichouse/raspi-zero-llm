@@ -24,10 +24,10 @@
 
 /* ---------- factors and levels ---------- */
 
-enum { F_RSQRT, F_RCP, F_EXP, F_GELU, F_TRIG, F_SIMD, F_WQ, F_COUNT };
+enum { F_RSQRT, F_RCP, F_EXP, F_GELU, F_TRIG, F_SIMD, F_WQ, F_MUL, F_COUNT };
 
 static const char *const Q3_FACTOR_NAMES[F_COUNT] = {
-    "rsqrt", "rcp", "exp", "gelu", "trig", "simd", "wq"};
+    "rsqrt", "rcp", "exp", "gelu", "trig", "simd", "wq", "mul"};
 
 enum { RSQ_EXACT, RSQ_QUAKE0, RSQ_QUAKE1, RSQ_QUAKE2, RSQ_HW0, RSQ_HW1 };
 enum { RCP_EXACT, RCP_SEED0, RCP_SEED1, RCP_SEED2, RCP_HW0, RCP_HW1 };
@@ -36,6 +36,9 @@ enum { GELU_EXACT, GELU_PADE3, GELU_PADE7, GELU_SIGEXP, GELU_F16TAB };
 enum { TRIG_EXACT, TRIG_POLY_HI, TRIG_POLY_LO };
 enum { SIMD_SCALAR, SIMD_AVX2 };
 enum { WQ_F32, WQ_Q8_0, WQ_Q4_0 };   /* weight format; not a math function */
+/* mul: exact = OpenBLAS (reference); custom = the q3 kernel with exact multiply
+ * (checks the kernel); mitchell, lmul = approximate multiply in the q3 kernel. */
+enum { MUL_EXACT, MUL_CUSTOM, MUL_MITCHELL, MUL_LMUL };
 
 static const char *const Q3_LEVELS[F_COUNT][8] = {
     {"exact", "quake0", "quake1", "quake2", "hw0", "hw1", NULL},
@@ -45,6 +48,7 @@ static const char *const Q3_LEVELS[F_COUNT][8] = {
     {"exact", "poly_hi", "poly_lo", NULL},
     {"scalar", "avx2", NULL},
     {"f32", "q8_0", "q4_0", NULL},
+    {"exact", "custom", "mitchell", "lmul", NULL},
 };
 
 typedef struct { int lv[F_COUNT]; } q3cfg;
@@ -160,6 +164,32 @@ static inline float rcp_lv(int lv, float x) {
     }
 }
 static inline float q3_rcp(float x) { return rcp_lv(Q3.lv[F_RCP], x); }
+
+/* ---------- approximate multiply (factor mul) ---------- */
+/* The bits of a positive float are about 2^23 (log2 x + 127), so adding the
+ * bits of |a| and |b| and taking away the bits of 1.0 gives about the bits
+ * of |a b| (Mitchell 1962). L-Mul (Luo and Sun 2024) adds 2^-4 to the mantissa
+ * sum, which removes most of the negative bias. A negative result (|a b| under
+ * about 1e-38, or a zero operand) is set to 0. */
+#define MUL_BIAS_MITCHELL 0x3F800000
+#define MUL_BIAS_LMUL (0x3F800000 - 0x00080000)
+
+static inline float mul_approx_s(float a, float b, int32_t bias) {
+    uint32_t ua = f2u(a), ub = f2u(b);
+    int32_t m = (int32_t)(ua & 0x7fffffffu) + (int32_t)(ub & 0x7fffffffu) - bias;
+    if (m < 0) m = 0;
+    return u2f((uint32_t)m | ((ua ^ ub) & 0x80000000u));
+}
+
+static inline __m256 mul_approx_v(__m256 a, __m256 b, __m256i bias) {
+    const __m256i absm = _mm256_set1_epi32(0x7fffffff), sgn = _mm256_set1_epi32((int)0x80000000);
+    __m256i ia = _mm256_castps_si256(a), ib = _mm256_castps_si256(b);
+    __m256i m = _mm256_sub_epi32(_mm256_add_epi32(_mm256_and_si256(ia, absm), _mm256_and_si256(ib, absm)), bias);
+    m = _mm256_max_epi32(m, _mm256_setzero_si256());
+    return _mm256_castsi256_ps(_mm256_or_si256(m, _mm256_and_si256(_mm256_xor_si256(ia, ib), sgn)));
+}
+
+static inline int32_t mul_bias(int lv) { return lv == MUL_LMUL ? MUL_BIAS_LMUL : MUL_BIAS_MITCHELL; }
 
 /* ---------- libmvec (glibc AVX2 vector libm) ---------- */
 
