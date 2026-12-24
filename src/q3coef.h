@@ -5,4 +5,8 @@
 static const float EXP2_P3[4] = {9.999251962e-01f, 6.958336234e-01f, 2.260672599e-01f, 7.802427560e-02f};
 /* 2^f on [0,1), degree 5, max rel err 9.110e-08 */
 static const float EXP2_P5[6] = {9.999999404e-01f, 6.931530833e-01f, 2.401536256e-01f, 5.582631379e-02f, 8.989344351e-03f, 1.877575065e-03f};
+/* 2^r on [0,1/8), degree 3, max rel err 3.655e-08 (hybrid exp, table of 8) */
+static const float EXP2_T8P3[4] = {1.000000000e+00f, 6.931519508e-01f, 2.400347143e-01f, 5.795604363e-02f};
+/* 2^r on [0,1/64), degree 2, max rel err 1.317e-08 (hybrid exp, table of 64) */
+static const float EXP2_T64P2[3] = {1.000000000e+00f, 6.931395531e-01f, 2.415304631e-01f};
 #endif

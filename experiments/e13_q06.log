@@ -1,0 +1,7 @@
+[1/7] {'rsqrt': 'exact', 'rcp': 'exact', 'exp': 'tab8p3', 'silu': 'exact', 'trig': 'exact', 'simd': 'scalar'} -> kl 5.836e-10 top1 1.0000
+[2/7] {'rsqrt': 'exact', 'rcp': 'exact', 'exp': 'tab64p2', 'silu': 'exact', 'trig': 'exact', 'simd': 'scalar'} -> kl -4.363e-10 top1 1.0000
+[3/7] {'rsqrt': 'exact', 'rcp': 'exact', 'exp': 'exact', 'silu': 'lin256', 'trig': 'exact', 'simd': 'scalar'} -> kl 9.834e-06 top1 0.9989
+[4/7] {'rsqrt': 'exact', 'rcp': 'exact', 'exp': 'exact', 'silu': 'lin1024', 'trig': 'exact', 'simd': 'scalar'} -> kl 4.034e-08 top1 1.0000
+[5/7] {'rsqrt': 'tab1', 'rcp': 'exact', 'exp': 'exact', 'silu': 'exact', 'trig': 'exact', 'simd': 'scalar'} -> kl 7.832e-10 top1 1.0000
+[6/7] {'rsqrt': 'exact', 'rcp': 'tab1', 'exp': 'exact', 'silu': 'exact', 'trig': 'exact', 'simd': 'scalar'} -> kl 5.239e-10 top1 1.0000
+[7/7] {'rsqrt': 'tab1', 'rcp': 'tab1', 'exp': 'tab8p3', 'silu': 'lin1024', 'trig': 'poly_hi', 'simd': 'scalar'} -> kl 4.085e-08 top1 1.0000

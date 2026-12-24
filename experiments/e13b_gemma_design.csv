@@ -1,0 +1,3 @@
+run_id,rsqrt,rcp,exp,gelu,trig,simd
+1,exact,exact,exact,lin256u,exact,scalar
+2,exact,exact,exact,lin1024u,exact,scalar

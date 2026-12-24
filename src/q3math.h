@@ -29,10 +29,10 @@ enum { F_RSQRT, F_RCP, F_EXP, F_GELU, F_TRIG, F_SIMD, F_WQ, F_MUL, F_SILU, F_AQ,
 static const char *const Q3_FACTOR_NAMES[F_COUNT] = {
     "rsqrt", "rcp", "exp", "gelu", "trig", "simd", "wq", "mul", "silu", "aq"};
 
-enum { RSQ_EXACT, RSQ_QUAKE0, RSQ_QUAKE1, RSQ_QUAKE2, RSQ_HW0, RSQ_HW1 };
-enum { RCP_EXACT, RCP_SEED0, RCP_SEED1, RCP_SEED2, RCP_HW0, RCP_HW1 };
-enum { EXP_EXACT, EXP_SCHRAUDOLPH, EXP_POLY3, EXP_POLY5 };
-enum { GELU_EXACT, GELU_PADE3, GELU_PADE7, GELU_SIGEXP, GELU_F16TAB };
+enum { RSQ_EXACT, RSQ_QUAKE0, RSQ_QUAKE1, RSQ_QUAKE2, RSQ_HW0, RSQ_HW1, RSQ_TAB1 };
+enum { RCP_EXACT, RCP_SEED0, RCP_SEED1, RCP_SEED2, RCP_HW0, RCP_HW1, RCP_TAB1 };
+enum { EXP_EXACT, EXP_SCHRAUDOLPH, EXP_POLY3, EXP_POLY5, EXP_TAB8P3, EXP_TAB64P2 };
+enum { GELU_EXACT, GELU_PADE3, GELU_PADE7, GELU_SIGEXP, GELU_F16TAB, GELU_LIN256, GELU_LIN1024, GELU_LIN256U, GELU_LIN1024U };
 enum { TRIG_EXACT, TRIG_POLY_HI, TRIG_POLY_LO };
 enum { SIMD_SCALAR, SIMD_AVX2 };
 enum { WQ_F32, WQ_Q8_0, WQ_Q4_0 };   /* weight format; not a math function */
@@ -42,28 +42,29 @@ enum { MUL_EXACT, MUL_CUSTOM, MUL_MITCHELL, MUL_LMUL, MUL_ILM1, MUL_ILM2, MUL_IL
 /* silu (Qwen MLP activation): sigexp = x * rcp(1 + exp(-x)) with the selected
  * exp AND rcp levels; pade7, pade3 = 0.5 x (1 + tanh(x/2)) with the Pade tanh;
  * f16tab = fp16 lookup table. */
-enum { SILU_EXACT, SILU_SIGEXP, SILU_PADE7, SILU_F16TAB, SILU_PADE3 };
+enum { SILU_EXACT, SILU_SIGEXP, SILU_PADE7, SILU_F16TAB, SILU_PADE3, SILU_LIN256, SILU_LIN1024, SILU_LIN256U, SILU_LIN1024U };
 /* aq (activation quantization, the input of each matmul and of the LM head):
  * q8b32 = int8 in blocks of 32 with an fp16 scale (what ggml does to the
  * activations for Q8_0/Q4_0 weights); q8row = int8 with one fp32 scale for
  * each token row. Attention (QK, PV) stays fp32. */
 enum { AQ_F32, AQ_Q8B32, AQ_Q8ROW };
 
-static const char *const Q3_LEVELS[F_COUNT][8] = {
-    {"exact", "quake0", "quake1", "quake2", "hw0", "hw1", NULL},
-    {"exact", "seed0", "seed1", "seed2", "hw0", "hw1", NULL},
-    {"exact", "schraudolph", "poly3", "poly5", NULL},
-    {"exact", "pade3", "pade7", "sigexp", "f16tab", NULL},
+static const char *const Q3_LEVELS[F_COUNT][10] = {
+    {"exact", "quake0", "quake1", "quake2", "hw0", "hw1", "tab1", NULL},
+    {"exact", "seed0", "seed1", "seed2", "hw0", "hw1", "tab1", NULL},
+    {"exact", "schraudolph", "poly3", "poly5", "tab8p3", "tab64p2", NULL},
+    {"exact", "pade3", "pade7", "sigexp", "f16tab", "lin256", "lin1024", "lin256u", "lin1024u", NULL},
     {"exact", "poly_hi", "poly_lo", NULL},
     {"scalar", "avx2", NULL},
     {"f32", "q8_0", "q4_0", NULL},
     {"exact", "custom", "mitchell", "lmul", "ilm1", "ilm2", "ilm3", NULL},
-    {"exact", "sigexp", "pade7", "f16tab", "pade3", NULL},
+    {"exact", "sigexp", "pade7", "f16tab", "pade3", "lin256", "lin1024", "lin256u", "lin1024u", NULL},
     {"f32", "q8b32", "q8row", NULL},
 };
 
 typedef struct { int lv[F_COUNT]; } q3cfg;
 static q3cfg Q3;
+static void q3_tables_init_all(void);   /* defined at the end of this file */
 
 static int q3_level_count(int f) {
     int n = 0;
@@ -109,6 +110,7 @@ static void q3_cfg_from_env(void) {
             break;
         }
     }
+    q3_tables_init_all();
 }
 
 /* ---------- scalar helpers ---------- */
@@ -137,6 +139,25 @@ static inline float rsqrt_hw(float x, int steps) {
     return y;
 }
 
+/* Hybrid: table seed + one Newton step. x = 2^(2k) u, u in [1, 4): the index is
+ * the exponent parity and the top 7 mantissa bits; the table holds u^(-1/2) at
+ * the geometric middle of each bucket, and 2^(-k) is an exponent subtract. */
+static float RSQ_T[256];
+static int rsq_t_ready;
+static void rsq_t_init(void) {
+    for (int i = 0; i < 256; i++) {
+        double sc = (i >> 7) ? 2.0 : 1.0, lo = sc * (1.0 + (i & 127) / 128.0), hi = sc * (1.0 + ((i & 127) + 1) / 128.0);
+        RSQ_T[i] = (float)(1.0 / sqrt(sqrt(lo * hi)));
+    }
+    rsq_t_ready = 1;
+}
+static inline float rsqrt_tab(float x) {   /* positive, normal x */
+    uint32_t b = f2u(x);
+    int e = (int)((b >> 23) & 255) - 127, odd = e & 1, k = (e - odd) / 2;
+    float y = u2f(f2u(RSQ_T[(odd << 7) | ((b >> 16) & 127)]) - ((uint32_t)k << 23));
+    return y * (1.5f - 0.5f * x * y * y);
+}
+
 static inline float rsqrt_lv(int lv, float x) {
     switch (lv) {
     case RSQ_QUAKE0: return rsqrt_quake(x, 0);
@@ -144,6 +165,7 @@ static inline float rsqrt_lv(int lv, float x) {
     case RSQ_QUAKE2: return rsqrt_quake(x, 2);
     case RSQ_HW0:    return rsqrt_hw(x, 0);
     case RSQ_HW1:    return rsqrt_hw(x, 1);
+    case RSQ_TAB1:   return rsqrt_tab(x);
     default:         return 1.0f / sqrtf(x);
     }
 }
@@ -164,6 +186,20 @@ static inline float rcp_hw(float x, int steps) {
     return y;
 }
 
+/* Hybrid: 256-entry seed on the top 8 mantissa bits + one Newton step. */
+static float RCP_T[256];
+static int rcp_t_ready;
+static void rcp_t_init(void) {
+    for (int i = 0; i < 256; i++) RCP_T[i] = (float)(1.0 / sqrt((1.0 + i / 256.0) * (1.0 + (i + 1) / 256.0)));
+    rcp_t_ready = 1;
+}
+static inline float rcp_tab(float x) {   /* positive, normal x */
+    uint32_t b = f2u(x);
+    int e = (int)((b >> 23) & 255) - 127;
+    float y = u2f(f2u(RCP_T[(b >> 15) & 255]) - ((uint32_t)e << 23));
+    return y * (2.0f - x * y);
+}
+
 static inline float rcp_lv(int lv, float x) {
     switch (lv) {
     case RCP_SEED0: return rcp_seed(x, 0);
@@ -171,6 +207,7 @@ static inline float rcp_lv(int lv, float x) {
     case RCP_SEED2: return rcp_seed(x, 2);
     case RCP_HW0:   return rcp_hw(x, 0);
     case RCP_HW1:   return rcp_hw(x, 1);
+    case RCP_TAB1:  return rcp_tab(x);
     default:        return 1.0f / x;
     }
 }
@@ -281,11 +318,37 @@ static inline float exp_poly_s(float x, const float *c, int deg) {
     return p * u2f((uint32_t)((int32_t)n + 127) << 23);
 }
 
+/* Hybrid exp: 2^f = T[j] 2^r, j = top bits of f, r in [0, 1/N), 2^r by a short
+ * minimax polynomial (EXP2_T8P3, EXP2_T64P2). T8 fits in one AVX2 register. */
+static float EXP_T8[8], EXP_T64[64];
+static int exp_t_ready;
+static void exp_t_init(void) {
+    for (int j = 0; j < 8; j++) EXP_T8[j] = (float)exp2(j / 8.0);
+    for (int j = 0; j < 64; j++) EXP_T64[j] = (float)exp2(j / 64.0);
+    exp_t_ready = 1;
+}
+static inline float exp_tab_s(float x, int n64) {
+    x = clampf(x, EXP_LO, EXP_HI);
+    float t = x * LOG2E, n = floorf(t), f = t - n, p;
+    if (n64) {
+        int j = (int)(f * 64.0f);
+        float r = f - (float)j * 0.015625f;
+        p = EXP_T64[j] * fmaf(fmaf(EXP2_T64P2[2], r, EXP2_T64P2[1]), r, EXP2_T64P2[0]);
+    } else {
+        int j = (int)(f * 8.0f);
+        float r = f - (float)j * 0.125f;
+        p = EXP_T8[j] * fmaf(fmaf(fmaf(EXP2_T8P3[3], r, EXP2_T8P3[2]), r, EXP2_T8P3[1]), r, EXP2_T8P3[0]);
+    }
+    return p * u2f((uint32_t)((int32_t)n + 127) << 23);
+}
+
 static inline float exp_lv_s(int lv, float x) {
     switch (lv) {
     case EXP_SCHRAUDOLPH: return exp_schraudolph_s(x);
     case EXP_POLY3:       return exp_poly_s(x, EXP2_P3, 3);
     case EXP_POLY5:       return exp_poly_s(x, EXP2_P5, 5);
+    case EXP_TAB8P3:      return exp_tab_s(x, 0);
+    case EXP_TAB64P2:     return exp_tab_s(x, 1);
     default:              return expf(x);
     }
 }
@@ -307,17 +370,41 @@ static inline __m256 exp_poly_v(__m256 x, const float *c, int deg) {
     return _mm256_mul_ps(p, _mm256_castsi256_ps(e));
 }
 
+static inline __m256 exp_tab_v(__m256 x, int n64) {
+    x = _mm256_min_ps(_mm256_max_ps(x, _mm256_set1_ps(EXP_LO)), _mm256_set1_ps(EXP_HI));
+    __m256 t = _mm256_mul_ps(x, _mm256_set1_ps(LOG2E));
+    __m256 n = _mm256_floor_ps(t), f = _mm256_sub_ps(t, n), p;
+    if (n64) {
+        __m256i j = _mm256_cvttps_epi32(_mm256_mul_ps(f, _mm256_set1_ps(64.0f)));
+        __m256 r = _mm256_fnmadd_ps(_mm256_cvtepi32_ps(j), _mm256_set1_ps(0.015625f), f);
+        p = _mm256_fmadd_ps(_mm256_fmadd_ps(_mm256_set1_ps(EXP2_T64P2[2]), r, _mm256_set1_ps(EXP2_T64P2[1])), r, _mm256_set1_ps(EXP2_T64P2[0]));
+        p = _mm256_mul_ps(p, _mm256_i32gather_ps(EXP_T64, j, 4));
+    } else {
+        __m256i j = _mm256_cvttps_epi32(_mm256_mul_ps(f, _mm256_set1_ps(8.0f)));
+        __m256 r = _mm256_fnmadd_ps(_mm256_cvtepi32_ps(j), _mm256_set1_ps(0.125f), f);
+        p = _mm256_fmadd_ps(_mm256_set1_ps(EXP2_T8P3[3]), r, _mm256_set1_ps(EXP2_T8P3[2]));
+        p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(EXP2_T8P3[1]));
+        p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(EXP2_T8P3[0]));
+        p = _mm256_mul_ps(p, _mm256_permutevar8x32_ps(_mm256_loadu_ps(EXP_T8), j));   /* table in a register */
+    }
+    __m256i e = _mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(n), _mm256_set1_epi32(127)), 23);
+    return _mm256_mul_ps(p, _mm256_castsi256_ps(e));
+}
+
 static inline __m256 exp_lv_v(int lv, __m256 x) {
     switch (lv) {
     case EXP_SCHRAUDOLPH: return exp_schraudolph_v(x);
     case EXP_POLY3:       return exp_poly_v(x, EXP2_P3, 3);
     case EXP_POLY5:       return exp_poly_v(x, EXP2_P5, 5);
+    case EXP_TAB8P3:      return exp_tab_v(x, 0);
+    case EXP_TAB64P2:     return exp_tab_v(x, 1);
     default:              return _ZGVdN8v_expf(x);
     }
 }
 
 /* In place: x[i] = exp(x[i]). */
 static void exp_lv(int lv, int simd, float *x, int n) {
+    if ((lv == EXP_TAB8P3 || lv == EXP_TAB64P2) && !exp_t_ready) exp_t_init();
     int i = 0;
     if (simd == SIMD_AVX2) {
         for (; i + 8 <= n; i += 8) _mm256_storeu_ps(x + i, exp_lv_v(lv, _mm256_loadu_ps(x + i)));
@@ -361,6 +448,58 @@ static inline float tanh_pade7(float u) {
 }
 
 static inline float fp16_to_f32(uint16_t h) { return _cvtsh_ss(h); }
+
+/* Linear interpolation table on [lo, hi] with n segments. Outside the range the
+ * function takes its asymptote: 0 below lo, x above hi (GELU and SiLU). */
+typedef struct { float lo, hi, scale; int n; float *t, *s; } lintab_t;
+/* unbias = 1: each knot is f(x) - f''(x) h^2 / 12. Linear interpolation of a
+ * curved function errs to one side in each segment (mean error -f'' h^2 / 12);
+ * the shift makes the mean error zero. Same cost at run time. */
+static void lintab_init(lintab_t *L, float lo, float hi, int n, double (*f)(double), int unbias) {
+    L->lo = lo; L->hi = hi; L->n = n; L->scale = n / (hi - lo);
+    L->t = (float *)malloc(sizeof(float) * (n + 1));
+    L->s = (float *)malloc(sizeof(float) * n);
+    double h = (double)(hi - lo) / n, d = 1e-3;
+    for (int k = 0; k <= n; k++) {
+        double x = lo + k * h, v = f(x);
+        if (unbias) v -= (f(x + d) - 2 * v + f(x - d)) / (d * d) * h * h / 12.0;
+        L->t[k] = (float)v;
+    }
+    for (int k = 0; k < n; k++) L->s[k] = L->t[k + 1] - L->t[k];
+}
+static inline float lintab_s(const lintab_t *L, float x) {
+    if (x <= L->lo) return 0.0f;
+    if (x >= L->hi) return x;
+    float u = (x - L->lo) * L->scale;
+    int k = (int)u;
+    return fmaf(u - (float)k, L->s[k], L->t[k]);
+}
+static inline __m256 lintab_v(const lintab_t *L, __m256 x) {
+    __m256 lo = _mm256_set1_ps(L->lo), hi = _mm256_set1_ps(L->hi);
+    __m256 xc = _mm256_min_ps(_mm256_max_ps(x, lo), hi);
+    __m256 u = _mm256_mul_ps(_mm256_sub_ps(xc, lo), _mm256_set1_ps(L->scale));
+    __m256i k = _mm256_min_epi32(_mm256_cvttps_epi32(u), _mm256_set1_epi32(L->n - 1));   /* u = n gives frac 1 on the last segment */
+    __m256 y = _mm256_fmadd_ps(_mm256_sub_ps(u, _mm256_cvtepi32_ps(k)), _mm256_i32gather_ps(L->s, k, 4), _mm256_i32gather_ps(L->t, k, 4));
+    y = _mm256_blendv_ps(y, _mm256_setzero_ps(), _mm256_cmp_ps(x, lo, _CMP_LE_OQ));
+    return _mm256_blendv_ps(y, x, _mm256_cmp_ps(x, hi, _CMP_GE_OQ));
+}
+static double gelu_d(double x) { return 0.5 * x * (1.0 + tanh(0.7978845608028654 * (x + 0.044715 * x * x * x))); }
+static double silu_d(double x) { return x / (1.0 + exp(-x)); }
+/* GELU: [-8, 8] (gelu(-8) is about -1e-14). SiLU: [-16, 16] (silu(-8) = -2.7e-3, silu(-16) = -1.8e-6). */
+static lintab_t GELU_L256, GELU_L1024, SILU_L256, SILU_L1024, GELU_L256U, GELU_L1024U, SILU_L256U, SILU_L1024U;
+static int lintab_ready;
+static void lintabs_init(void) {
+    if (lintab_ready) return;
+    lintab_init(&GELU_L256, -8, 8, 256, gelu_d, 0);
+    lintab_init(&GELU_L1024, -8, 8, 1024, gelu_d, 0);
+    lintab_init(&SILU_L256, -16, 16, 256, silu_d, 0);
+    lintab_init(&SILU_L1024, -16, 16, 1024, silu_d, 0);
+    lintab_init(&GELU_L256U, -8, 8, 256, gelu_d, 1);
+    lintab_init(&GELU_L1024U, -8, 8, 1024, gelu_d, 1);
+    lintab_init(&SILU_L256U, -16, 16, 256, silu_d, 1);
+    lintab_init(&SILU_L1024U, -16, 16, 1024, silu_d, 1);
+    lintab_ready = 1;
+}
 static inline uint16_t f32_to_fp16(float x) { return _cvtss_sh(x, _MM_FROUND_TO_NEAREST_INT); }
 
 /* Table of gelu at every fp16 value. This is the method of the ggml CPU
@@ -379,6 +518,10 @@ static inline float gelu_lv_s(int lv, int exp_lv_, float x) {
     case GELU_PADE3: return 0.5f * x * (1.0f + tanh_pade3(gelu_u(x)));
     case GELU_PADE7: return 0.5f * x * (1.0f + tanh_pade7(gelu_u(x)));
     case GELU_SIGEXP: return x / (1.0f + exp_lv_s(exp_lv_, -2.0f * gelu_u(x)));
+    case GELU_LIN256: return lintab_s(&GELU_L256, x);
+    case GELU_LIN1024: return lintab_s(&GELU_L1024, x);
+    case GELU_LIN256U: return lintab_s(&GELU_L256U, x);
+    case GELU_LIN1024U: return lintab_s(&GELU_L1024U, x);
     case GELU_F16TAB:
         if (x <= -10.0f) return 0.0f;
         if (x >= 10.0f) return x;
@@ -420,6 +563,10 @@ static inline __m256 gelu_lv_v(int lv, int exp_lv_, __m256 x) {
         __m256 e = exp_lv_v(exp_lv_, _mm256_mul_ps(_mm256_set1_ps(-2.0f), u));
         return _mm256_div_ps(x, _mm256_add_ps(one, e));
     }
+    case GELU_LIN256: return lintab_v(&GELU_L256, x);
+    case GELU_LIN1024: return lintab_v(&GELU_L1024, x);
+    case GELU_LIN256U: return lintab_v(&GELU_L256U, x);
+    case GELU_LIN1024U: return lintab_v(&GELU_L1024U, x);
     case GELU_F16TAB: {
         __m128i h = _mm256_cvtps_ph(x, _MM_FROUND_TO_NEAREST_INT);
         __m256i idx = _mm256_cvtepu16_epi32(h);
@@ -439,6 +586,8 @@ static inline __m256 gelu_lv_v(int lv, int exp_lv_, __m256 x) {
 /* In place: x[i] = gelu(x[i]). */
 static void gelu_lv(int lv, int exp_lv_, int simd, float *x, int n) {
     if (lv == GELU_F16TAB) gelu_tab_init();
+    if (lv >= GELU_LIN256) lintabs_init();
+    if (lv == GELU_SIGEXP && (exp_lv_ == EXP_TAB8P3 || exp_lv_ == EXP_TAB64P2) && !exp_t_ready) exp_t_init();
     int i = 0;
     if (simd == SIMD_AVX2) {
         for (; i + 8 <= n; i += 8) _mm256_storeu_ps(x + i, gelu_lv_v(lv, exp_lv_, _mm256_loadu_ps(x + i)));
@@ -559,6 +708,12 @@ static inline __m256 rcp_lv_v(int lv, __m256 x) {
         y = _mm256_rcp_ps(x);
         steps = lv - RCP_HW0;
         break;
+    case RCP_TAB1: {
+        float b[8];
+        _mm256_storeu_ps(b, x);
+        for (int i = 0; i < 8; i++) b[i] = rcp_tab(b[i]);
+        return _mm256_loadu_ps(b);
+    }
     default: return _mm256_div_ps(_mm256_set1_ps(1.0f), x);
     }
     for (int i = 0; i < steps; i++) y = _mm256_mul_ps(y, _mm256_sub_ps(_mm256_set1_ps(2.0f), _mm256_mul_ps(x, y)));
@@ -584,6 +739,10 @@ static inline float silu_lv_s(int lv, int elv, int rlv, float x) {
     case SILU_SIGEXP: return x * rcp_lv(rlv, 1.0f + exp_lv_s(elv, clampf(-x, -88.0f, 80.0f)));
     case SILU_PADE7: return 0.5f * x * (1.0f + tanh_pade7(0.5f * x));
     case SILU_PADE3: return 0.5f * x * (1.0f + tanh_pade3(0.5f * x));
+    case SILU_LIN256: return lintab_s(&SILU_L256, x);
+    case SILU_LIN1024: return lintab_s(&SILU_L1024, x);
+    case SILU_LIN256U: return lintab_s(&SILU_L256U, x);
+    case SILU_LIN1024U: return lintab_s(&SILU_L1024U, x);
     case SILU_F16TAB:
         if (x <= -20.0f) return 0.0f;
         if (x >= 20.0f) return x;
@@ -603,6 +762,10 @@ static inline __m256 silu_lv_v(int lv, int elv, int rlv, __m256 x) {
         for (int i = 0; i < 8; i++) o[i] = silu_lv_s(lv, elv, rlv, b[i]);   /* scalar inside; quality only */
         return _mm256_loadu_ps(o);
     }
+    case SILU_LIN256: return lintab_v(&SILU_L256, x);
+    case SILU_LIN1024: return lintab_v(&SILU_L1024, x);
+    case SILU_LIN256U: return lintab_v(&SILU_L256U, x);
+    case SILU_LIN1024U: return lintab_v(&SILU_L1024U, x);
     case SILU_F16TAB: {
         __m128i h = _mm256_cvtps_ph(x, _MM_FROUND_TO_NEAREST_INT);
         __m256 g = _mm256_i32gather_ps(SILU_TAB, _mm256_cvtepu16_epi32(h), 4);
@@ -617,6 +780,9 @@ static inline __m256 silu_lv_v(int lv, int elv, int rlv, __m256 x) {
 
 static void silu_lv(int lv, int elv, int rlv, int simd, float *x, int n) {
     if (lv == SILU_F16TAB) silu_tab_init();
+    if (lv >= SILU_LIN256) lintabs_init();
+    if ((elv == EXP_TAB8P3 || elv == EXP_TAB64P2) && !exp_t_ready) exp_t_init();
+    if (rlv == RCP_TAB1 && !rcp_t_ready) rcp_t_init();
     int i = 0;
     if (simd == SIMD_AVX2) {
         for (; i + 8 <= n; i += 8) _mm256_storeu_ps(x + i, silu_lv_v(lv, elv, rlv, _mm256_loadu_ps(x + i)));
@@ -629,4 +795,11 @@ static inline void q3_silu(float *x, int n) {
     silu_lv(Q3.lv[F_SILU], Q3.lv[F_EXP], Q3.lv[F_RCP], Q3.lv[F_SIMD], x, n);
 }
 #endif
+/* All hybrid tables, built once (they are small; building them costs < 1 ms). */
+static void q3_tables_init_all(void) {
+    if (!rsq_t_ready) rsq_t_init();
+    if (!rcp_t_ready) rcp_t_init();
+    if (!exp_t_ready) exp_t_init();
+    lintabs_init();
+}
 #endif

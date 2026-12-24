@@ -42,6 +42,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Factor `aq` (f32, q8b32, q8row): int8 activations at every matmul and LM-head input. E12 on three models: block-32 W8A8 is at llama.cpp Q8_0 CPU quality; the free math bundle adds nothing measurable on top; per-row scales are 10x to 30x worse.
 
+- Hybrid levels (E13): exp tab8p3/tab64p2, rsqrt/rcp tab1, gelu/silu lin256/lin1024 and unbiased lin256u/lin1024u. Unbiasing the interpolation knots cut KL 12x to 36x (pre-registered >= 10x). Code and activation histograms (`tools/code_histograms.py`, `tools/act_hit_rates.py`). `docs/tables.md`.
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.
@@ -50,6 +52,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Scalar clamps use `minss`/`maxss` and `cvtss2si`. The libm min, max, and lrint functions were library calls, and they made scalar Schraudolph exp slower than libm `expf`.
 
 ### Fixed
+- AVX2 interpolation table: x near the top of the range was clamped before the fraction (error 1.3e-4); the index is clamped now, not x.
 - Quarter-square table: a = b = -128 gives a + b = -256, one entry before the table. The table now covers -256 to 256.
 - silu sigexp: clamp the exp argument to 80. The rcp magic seed gave NaN for 1 + e^88 (past its domain, about 1.6e38).
 - `experiments/bake.py` did not put the mul and silu factors in the cache key.

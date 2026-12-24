@@ -215,3 +215,13 @@ The ATtiny85 build (no MUL) runs on the atmega328p core with data and stack move
 - ATmega328P: MULS 22; the other methods are the same as on the ATtiny85 (no MUL in them), shift-add 132.5.
 - Conclusion: without a multiplier, an exact identity with a table wins. The log-domain methods need variable shifts (a loop on AVR) and lose in software; they are hardware methods.
 - E12 (factor aq: f32, q8b32, q8row on all matmul and LM-head inputs; attention stays fp32): block-32 int8 activations cost KL 1.5e-3 to 4.9e-3 (like Q8_0 weights); per-row scales cost 3.0e-2 to 7.4e-2. W8A8 (Q8_0 + q8b32): 2.8e-3 to 7.1e-3, about the sum of its parts. The free math bundle on top of W8A8 changes KL within noise. See docs/potato.md.
+
+## 14. Table plus calculation (E13, 2026-12-24)
+
+Levels: exp tab8p3, tab64p2; rsqrt tab1, rcp tab1; gelu/silu lin256, lin1024 (knots at f(x)) and lin256u, lin1024u (knots at f(x) - f''(x) h^2 / 12: zero mean error).
+- Predictions (from KL ~ c e^2 with c from earlier levels): exp, rsqrt, rcp hybrids at the floor (held); lin1024 ~7e-11 and lin256 ~2e-8 (failed: measured 4e-8 to 1e-7 and 1e-5 to 2.4e-5, about 1000x more).
+- Explanation tested with a second prediction: linear interpolation error is one-sided in each segment, so it does not average out. Unbiased knots would cut KL by >= 10x. Measured 12x to 36x on all three models; lin1024u at the floor (1.2e-9 to 8.8e-9).
+- Rule: c in KL ~ c e^2 depends on the kind of error; a biased error has a much larger c than a scattered one.
+- Activation-input histograms: GELU (gemma) |x| <= 8 for 99.997 %; SiLU (qwen) |x| <= 16 for 99.96 % to 99.97 %, max 273. Table ranges must be set from each model's histogram.
+- int8 code histograms (block-32): nearly uniform; 90 % of MACs need about 30k of 65k pairs; a 64x64 common-pair ROM covers 27 % to 35 %. Same on all three models.
+- See docs/tables.md.

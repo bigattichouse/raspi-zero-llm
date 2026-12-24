@@ -30,5 +30,14 @@ for deg in (3, 5):
     out.append(f"static const float EXP2_P{deg}[{deg+1}] = {{" +
                ", ".join(f"{v:.9e}f" for v in c32) + "};")
     print(f"deg {deg}: max rel err {err32:.3e}  coeffs {c32}")
+# Hybrid exp: 2^f = T[j] * 2^r, r in [0, 1/N). Short polynomial for 2^r on [0, 1/N).
+for N, deg in ((8, 3), (64, 2)):
+    xr = np.linspace(0.0, 1.0 / N, 20001)
+    c, err = lawson(lambda t: np.exp2(t), xr, deg)
+    c32 = c.astype(np.float32)
+    err32 = np.max(np.abs(np.polyval(c32[::-1].astype(np.float64), xr) - np.exp2(xr)) / np.exp2(xr))
+    out.append(f"/* 2^r on [0,1/{N}), degree {deg}, max rel err {err32:.3e} (hybrid exp, table of {N}) */")
+    out.append(f"static const float EXP2_T{N}P{deg}[{deg+1}] = {{" + ", ".join(f"{v:.9e}f" for v in c32) + "};")
+    print(f"tab{N} deg {deg}: max rel err {err32:.3e}  coeffs {c32}")
 out.append("#endif")
 open("src/q3coef.h", "w").write("\n".join(out) + "\n")

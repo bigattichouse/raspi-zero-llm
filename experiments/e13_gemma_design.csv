@@ -1,0 +1,8 @@
+run_id,rsqrt,rcp,exp,gelu,trig,simd
+1,exact,exact,tab8p3,exact,exact,scalar
+2,exact,exact,tab64p2,exact,exact,scalar
+3,exact,exact,exact,lin256,exact,scalar
+4,exact,exact,exact,lin1024,exact,scalar
+5,tab1,exact,exact,exact,exact,scalar
+6,exact,tab1,exact,exact,exact,scalar
+7,tab1,tab1,tab8p3,lin1024,poly_hi,scalar

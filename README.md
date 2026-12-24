@@ -17,6 +17,7 @@ Can deliberately approximate math ("fast and close enough", in the spirit of Qua
 | GPU? | Errors carry over unchanged. For speed, native GPU instructions match or beat the bit tricks; software wins only for sin/cos (2.3x at full accuracy). Lookup tables lose. Preliminary (shared GPU). | spec §11 (E9) |
 | A CPU with no multiplier? | An exact quarter-square table multiplies int8 2.8x faster than the compiler's software routine; the log-domain approximations are slower in software. | [potato](docs/potato.md) |
 | With int8 weights and activations? | Block-32 W8A8 is at llama.cpp Q8_0 CPU quality (top-1 96 to 98 %); the free math bundle adds nothing measurable on top. | [potato](docs/potato.md) |
+| Tables plus a short calculation? | Table + polynomial exp and table-seeded rsqrt/rcp reach the noise floor on all three models. Interpolation tables need unbiased knots: removing the one-sided error cut KL 12x to 36x (predicted >= 10x). A ROM of common int8 activation x weight pairs does not pay: block quantization spreads codes over the full range. | [tables](docs/tables.md) |
 | Does a crude approximation ever help? | It can lower perplexity, but only by acting as a softmax temperature: the exact model at temperature 1.3 lowers perplexity 30 %. Not a capability gain. | spec §9 |
 
 ## Layout

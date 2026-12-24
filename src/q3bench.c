@@ -118,14 +118,14 @@ static void run_cand(cand_t c, const float *in, float *out, float *out2, int n) 
     case F_RSQRT:
         switch (c.lv) {   /* one loop for each level, so the switch is not in the loop */
 #define RL(L) case L: for (int i = 0; i < n; i++) out[i] = rsqrt_lv(L, in[i]); break;
-        RL(RSQ_EXACT) RL(RSQ_QUAKE0) RL(RSQ_QUAKE1) RL(RSQ_QUAKE2) RL(RSQ_HW0) RL(RSQ_HW1)
+        RL(RSQ_EXACT) RL(RSQ_QUAKE0) RL(RSQ_QUAKE1) RL(RSQ_QUAKE2) RL(RSQ_HW0) RL(RSQ_HW1) RL(RSQ_TAB1)
 #undef RL
         }
         break;
     case F_RCP:
         switch (c.lv) {
 #define RL(L) case L: for (int i = 0; i < n; i++) out[i] = rcp_lv(L, in[i]); break;
-        RL(RCP_EXACT) RL(RCP_SEED0) RL(RCP_SEED1) RL(RCP_SEED2) RL(RCP_HW0) RL(RCP_HW1)
+        RL(RCP_EXACT) RL(RCP_SEED0) RL(RCP_SEED1) RL(RCP_SEED2) RL(RCP_HW0) RL(RCP_HW1) RL(RCP_TAB1)
 #undef RL
         }
         break;
@@ -255,6 +255,7 @@ int main(int argc, char **argv) {
     }
     g_absbuf = malloc(sizeof(double) * (size_t)(n > (4 << 20) ? n : (4 << 20)));
     gelu_tab_init();
+    q3_tables_init_all();
 
     dist_t d[4];
     int nd;
