@@ -160,3 +160,21 @@ Requirements (draft):
 - R12. The engine shall report the integer and float operation counts for each token, so that the speed on a target without an FPU can be estimated.
 
 Expectation on this x86 CPU: slower than FMA (AVX2 does a fused multiply-add in one instruction). On x86 this experiment measures only quality. The speed claim needs a target without an FPU (for example RP2040 or Cortex-M0) or an operation-count model.
+
+## 11. GPU test (E9, 2026-12-24, preliminary)
+
+`gpu/q3gpu.cu` is one source for HIP and CUDA (`gpu/compat.h`). It measures each
+level for error against a double reference, compute-bound throughput (32
+evaluations for each thread), memory-bound throughput, and fused RMSNorm,
+softmax, and GELU kernels at gemma-270m prefill shapes. `gpu/run_safe.sh` runs it
+with nice, a time limit, and a 1 GB free-VRAM check.
+
+First result (MI50, shared with another job at 100 % use; best of 4 runs,
+spread up to 20x, so the times are not final):
+- Errors on the GPU are the same as on the CPU for every software level.
+- rsqrt, rcp: the native instructions (v_rsq_f32, v_rcp_f32) are as fast as the Quake seeds and have full accuracy. The software seeds do not win on this GPU.
+- exp: native and poly3 are equal (4.3 ps). Schraudolph is 2x faster but has the quality cost from E2.
+- GELU: the sigmoid rewrite with native exp (4.7 ps, error 5e-7) is faster than tanhf (6.8 ps). The fp16 table is 5x slower (32 ps): a gather from memory costs more than arithmetic on a GPU.
+- sin/cos: poly_hi (6.3 ps, error 3.8e-7) is 2.3x faster than exact. The native instructions are faster (4.3 ps) but have error 1.7e-4 at angles to 1792 rad.
+- Fused kernels are memory-bound: all levels give the same time within noise.
+- Open: a clean run on an idle GPU, and a CUDA run (`make q3gpu-cuda CUDA_ARCH=sm_XX`).

@@ -22,6 +22,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Spec section 9: KL is additive over factors; Sobol (E4) is not necessary.
 - Spec section 10 and experiment E7: planned factor `mul` (Mitchell and L-Mul multiply in the dot products) for hardware without an FPU.
 
+- E5 timing (single thread, pinned, interleaved): the free bundle cuts prefill 7.3 % on the scalar path and 2.0 % on AVX2; decode does not change (memory-bound).
+- `gpu/q3gpu.cu`, `gpu/compat.h`, `gpu/run_safe.sh`: one-source HIP/CUDA benchmark of all levels and fused kernels (E9). Make targets `q3gpu-hip`, `q3gpu-cuda`.
+- E9 preliminary MI50 results (shared GPU), spec section 11.
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.

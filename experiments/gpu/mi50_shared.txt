@@ -1,0 +1,46 @@
+junction before: 94 C
+device: AMD Instinct MI60 / MI50 (hip), 1.76 GB free of 34.34 GB
+
+func    level             max_abs    max_rel        rms    ps/eval      GB/s
+rsqrt   exact           8.250e-06  8.941e-08  8.288e-07       8.85     228.9
+rsqrt   native          6.156e-06  9.325e-08  6.620e-07       2.13     215.5
+rsqrt   quake0          3.247e+00  3.438e-02  5.944e-01       1.83     194.9
+rsqrt   quake1          1.598e-01  1.752e-03  2.632e-02       2.88     155.2
+rsqrt   quake2          3.924e-04  4.724e-06  5.765e-05       7.16      72.1
+rsqrt   native+nr1      1.166e-05  1.214e-07  7.655e-07       4.04     293.3
+rcp     exact           2.980e-08  5.960e-08  5.984e-09       3.36     214.7
+rcp     native          5.256e-08  9.148e-08  6.584e-09       9.61     158.0
+rcp     seed0           5.051e-02  5.051e-02  8.764e-03       2.46     159.1
+rcp     seed1           2.551e-03  2.551e-03  3.783e-04       2.18      92.8
+rcp     seed2           6.569e-06  6.621e-06  8.179e-07       2.82      86.7
+exp     exact           4.995e-08  8.225e-08  3.146e-09       6.50     192.8
+exp     native          4.995e-08  8.225e-08  3.146e-09      17.65      38.4
+exp     schraudolph     2.899e-02  3.940e-02  2.126e-03       4.09     158.0
+exp     poly3           7.480e-05  7.501e-05  6.748e-06       4.52     119.2
+exp     poly5           1.467e-07  3.349e-07  8.315e-09       4.57     116.8
+gelu    exact           4.331e-07  6.663e-02  4.761e-08       6.80     222.6
+gelu    native_sigexp   5.157e-07  1.335e-06  6.099e-08       7.00     214.9
+gelu    pade3           2.168e-02  1.000e+00  1.105e-02       8.62      97.3
+gelu    pade7           1.819e-04  9.951e-01  2.241e-05      10.15      98.5
+gelu    sigexp_poly3    1.018e-05  7.618e-05  4.362e-06       7.64     195.4
+gelu    f16tab          3.905e-03  6.761e-02  3.034e-04      47.22      97.7
+sincos  exact           7.082e-08  0.000e+00  2.335e-08      14.62     305.1
+sincos  native          1.679e-04  0.000e+00  4.474e-05       4.45     116.8
+sincos  poly_hi         3.846e-07  0.000e+00  7.548e-08       6.34     339.7
+sincos  poly_lo         2.456e-03  0.000e+00  7.419e-04       7.68     191.3
+
+fused kernels (best of 20)
+rmsnorm   exact                    rows  1792 x   640    0.0760 ms    120.7 GB/s
+rmsnorm   native                   rows  1792 x   640    0.0750 ms    122.3 GB/s
+rmsnorm   quake1                   rows  1792 x   640    0.5552 ms     16.5 GB/s
+rmsnorm   quake2                   rows  1792 x   640    0.6982 ms     13.1 GB/s
+softmax   exact/exact              rows  7168 x   896    0.4498 ms    171.4 GB/s
+softmax   native/native            rows  7168 x   896    0.4354 ms    177.0 GB/s
+softmax   poly3/seed2              rows  7168 x   896    0.4402 ms    175.1 GB/s
+softmax   poly5/seed2              rows  7168 x   896    2.7528 ms     28.0 GB/s
+softmax   schraudolph/seed1        rows  7168 x   896    0.4395 ms    175.4 GB/s
+gelu      exact                    rows  1792 x  2048    0.2406 ms    122.0 GB/s
+gelu      native_sigexp            rows  1792 x  2048    0.1982 ms    148.1 GB/s
+gelu      pade7                    rows  1792 x  2048    0.1434 ms    204.8 GB/s
+gelu      f16tab                   rows  1792 x  2048    0.2187 ms    134.2 GB/s
+exit 0; junction after: 102 C

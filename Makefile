@@ -20,3 +20,13 @@ clean:
 	rm -f q3lm q3bench
 
 .PHONY: all clean
+
+# GPU benchmark (one source for both). CUDA: set the arch of your card (sm_86 = RTX 30xx, sm_89 = RTX 40xx).
+CUDA_ARCH ?= sm_86
+q3gpu-hip: gpu/q3gpu.cu gpu/compat.h src/q3coef.h
+	hipcc -O3 --offload-arch=gfx906 -o q3gpu gpu/q3gpu.cu
+
+q3gpu-cuda: gpu/q3gpu.cu gpu/compat.h src/q3coef.h
+	nvcc -O3 -arch=$(CUDA_ARCH) -o q3gpu gpu/q3gpu.cu
+
+.PHONY: q3gpu-hip q3gpu-cuda
