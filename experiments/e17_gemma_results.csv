@@ -1,0 +1,3 @@
+run_id,log10_kl,kl_mean,kl_p99,kl_max,top1_agree,ppl_ratio,lp_maxabs,gen_first_div,gen_exact,captured,target_miss,ns_dec_lmhead,ns_dec_matmul,att_drop_frac,att_bound_skip_frac
+1,-8.844148581724793,1.431698e-09,9.813381e-08,2.659321e-07,1.0,1.00000027,0.0002059937,49.6,5,,,30650818.2,16255955.6,0.025209,0.0
+2,-8.83549605981584,1.460508e-09,9.016712e-08,1.82019e-07,1.0,1.00000508,0.0009689331,49.6,5,,,31064913.5,16504489.2,0.06412,0.0

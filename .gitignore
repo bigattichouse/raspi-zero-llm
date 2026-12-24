@@ -17,3 +17,5 @@ data/capture/
 # Python
 .venv/
 __pycache__/
+/.tools/
+/pi/q3pi-*

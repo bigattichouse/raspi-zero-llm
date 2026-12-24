@@ -53,6 +53,7 @@ typedef struct {
     float *embed, *lmhead, *ln_final;
     layer_t L[MAXL];
     float *kc[MAXL], *vc[MAXL];                      /* KV cache [MAXCTX x KVD] */
+    float *kq[MAXL], *vq[MAXL];                      /* kvq: quantized copies of the cache */
     float inv_freq_local[MAXHD / 2], inv_freq_global[MAXHD / 2];
     int stop[2];                                     /* generation stop tokens */
     /* lmcull: vocabulary clusters (tools/vocab_clusters.py) */
@@ -334,6 +335,10 @@ static void load_model(const char *dir) {
 #undef LD
         M.kc[l] = aligned_alloc(64, (size_t)MAXCTX * KVD * 4);
         M.vc[l] = aligned_alloc(64, (size_t)MAXCTX * KVD * 4);
+        if (Q3.lv[F_KVQ] != KVQ_OFF) {
+            M.kq[l] = aligned_alloc(64, (size_t)MAXCTX * KVD * 4);
+            M.vq[l] = aligned_alloc(64, (size_t)MAXCTX * KVD * 4);
+        }
     }
     for (int k = 0; k < g_nshard; k++) { munmap((void *)g_base[k], g_size[k]); free(g_hdr[k]); }
     /* Same as HF: 1 / base^(arange(0, dim, 2) / dim) in fp32. */
@@ -552,23 +557,43 @@ static void trig_tables(int T, int pos0, const float *inv, float *s, float *c) {
     TE(TC_TRIG);
 }
 
+/* E17 counters, one row for each thread: keys seen, keys dropped by the threshold,
+ * keys in 64-key blocks that an exact bound would skip (Q3_ATTBOUND=1). */
+static uint64_t g_att[MAXTHR][8];
+
+/* kvq: the cache row used for position j when the query is at position p. */
+#define KV_OLD 128
+static inline int kv_quant_at(int j, int p) {
+    int lv = Q3.lv[F_KVQ];
+    if (lv == KVQ_Q8ALL || lv == KVQ_Q4ALL) return 1;
+    if (lv == KVQ_Q8OLD || lv == KVQ_Q4OLD) return j < p - KV_OLD;
+    return 0;
+}
+
 /* Attention for one query row of one head. Uses cache rows [lo, p] of KV head kvh. */
 static void attend(float *out, const float *q, int l, int lo, int p, int kvh) {
     float *sc = W.score[omp_get_thread_num()];
     int n = p - lo + 1;
     const float *kc = M.kc[l] + (size_t)lo * KVD + kvh * HD, *vc = M.vc[l] + (size_t)lo * KVD + kvh * HD;
+    const float *kcq = NULL, *vcq = NULL;
+    if (Q3.lv[F_KVQ] != KVQ_OFF) {
+        kcq = M.kq[l] + (size_t)lo * KVD + kvh * HD;
+        vcq = M.vq[l] + (size_t)lo * KVD + kvh * HD;
+    }
+#define KROW(j) ((kcq && kv_quant_at(lo + (j), p)) ? kcq + (size_t)(j) * KVD : kc + (size_t)(j) * KVD)
+#define VROW(j) ((vcq && kv_quant_at(lo + (j), p)) ? vcq + (size_t)(j) * KVD : vc + (size_t)(j) * KVD)
     {
         TB();
         if (mul_on(SITE_ATTN) && Q3.lv[F_MUL] >= MUL_MITCHELL) {
             for (int j = 0; j < n; j++) {
-                const float *kr = kc + (size_t)j * KVD;
+                const float *kr = KROW(j);
                 __m256 acc = _mm256_setzero_ps();
                 for (int i = 0; i < HD; i += 8)
                     acc = _mm256_add_ps(acc, mul_lv_v(Q3.lv[F_MUL], _mm256_loadu_ps(q + i), _mm256_loadu_ps(kr + i)));
                 sc[j] = hsum256(acc) * ATTN_SCALE;
             }
         } else
-            for (int j = 0; j < n; j++) sc[j] = dot(q, kc + (size_t)j * KVD, HD) * ATTN_SCALE;
+            for (int j = 0; j < n; j++) sc[j] = dot(q, KROW(j), HD) * ATTN_SCALE;
         TE(TC_ATTN_DOT);
     }
     {
@@ -577,6 +602,32 @@ static void attend(float *out, const float *q, int l, int lo, int p, int kvh) {
         for (int j = 0; j < n; j++) m = sc[j] > m ? sc[j] : m;
         for (int j = 0; j < n; j++) sc[j] -= m;
         cap_push(CAP_EXP, sc, n);
+        uint64_t *cnt = g_att[omp_get_thread_num()];
+        cnt[0] += n;
+        if (getenv("Q3_ATTBOUND") && atoi(getenv("Q3_ATTBOUND")) > 0) {
+            /* Exact block bound: for each 64-key block, score <= c.q + r |q| (scaled);
+             * count the keys of blocks whose bound is below max - 12. */
+            float qn = sqrtf(dot(q, q, HD));
+            for (int b0 = 0; b0 < n; b0 += 64) {
+                int b1 = b0 + 64 < n ? b0 + 64 : n;
+                float cen[MAXHD] = {0}, r2 = 0;
+                for (int j = b0; j < b1; j++) { const float *kr = KROW(j); for (int i = 0; i < HD; i++) cen[i] += kr[i]; }
+                for (int i = 0; i < HD; i++) cen[i] /= (float)(b1 - b0);
+                for (int j = b0; j < b1; j++) {
+                    const float *kr = KROW(j);
+                    float d2 = 0;
+                    for (int i = 0; i < HD; i++) d2 += (kr[i] - cen[i]) * (kr[i] - cen[i]);
+                    if (d2 > r2) r2 = d2;
+                }
+                float ub = (dot(q, cen, HD) + sqrtf(r2) * qn) * ATTN_SCALE - m;   /* relative to the max */
+                if (ub < -12.0f) cnt[2] += b1 - b0;
+            }
+        }
+        if (Q3.lv[F_ATTCULL] != ATC_OFF) {
+            static const float T[] = {0, 20, 16, 12, 8, 4};
+            float thr = -T[Q3.lv[F_ATTCULL]];
+            for (int j = 0; j < n; j++) if (sc[j] < thr) { sc[j] = -INFINITY; cnt[1]++; }
+        }
         q3_exp(sc, n);
         float s = sum(sc, n);
         cap_push(CAP_RCP, &s, 1);
@@ -591,19 +642,22 @@ static void attend(float *out, const float *q, int l, int lo, int p, int kvh) {
         if (mul_on(SITE_ATTN) && Q3.lv[F_MUL] >= MUL_MITCHELL) {
             for (int j = 0; j < n; j++) {
                 __m256 pj = _mm256_set1_ps(sc[j]);
-                const float *vr = vc + (size_t)j * KVD;
+                const float *vr = VROW(j);
                 for (int i = 0; i < HD / 8; i++)
                     acc[i] = _mm256_add_ps(acc[i], mul_lv_v(Q3.lv[F_MUL], pj, _mm256_loadu_ps(vr + 8 * i)));
             }
         } else
             for (int j = 0; j < n; j++) {
+                if (sc[j] == 0.0f) continue;   /* attcull: a dropped key adds nothing */
                 __m256 pj = _mm256_set1_ps(sc[j]);
-                const float *vr = vc + (size_t)j * KVD;
+                const float *vr = VROW(j);
                 for (int i = 0; i < HD / 8; i++) acc[i] = _mm256_fmadd_ps(pj, _mm256_loadu_ps(vr + 8 * i), acc[i]);
             }
         for (int i = 0; i < HD / 8; i++) _mm256_storeu_ps(out + 8 * i, acc[i]);
         TE(TC_ATTN_DOT);
     }
+#undef KROW
+#undef VROW
 }
 
 static int g_capture_serial;
@@ -645,6 +699,14 @@ static void forward(const int *tok, int T, int pos0) {
             TB();
             memcpy(M.kc[l] + (size_t)pos0 * KVD, W.k, (size_t)T * KVD * 4);
             memcpy(M.vc[l] + (size_t)pos0 * KVD, W.v, (size_t)T * KVD * 4);
+            if (Q3.lv[F_KVQ] != KVQ_OFF) {
+                int fmt = (Q3.lv[F_KVQ] == KVQ_Q4OLD || Q3.lv[F_KVQ] == KVQ_Q4ALL) ? WQ_Q4_0 : WQ_Q8_0;
+                float *kq = M.kq[l] + (size_t)pos0 * KVD, *vq = M.vq[l] + (size_t)pos0 * KVD;
+                memcpy(kq, W.k, (size_t)T * KVD * 4);
+                memcpy(vq, W.v, (size_t)T * KVD * 4);
+                fake_quant(kq, (size_t)T * KVD, fmt);   /* HD % 32 == 0: blocks stay inside a head row */
+                fake_quant(vq, (size_t)T * KVD, fmt);
+            }
             TE(TC_OTHER);
         }
 #pragma omp parallel for schedule(dynamic, 8) if (!g_capture_serial)
@@ -994,6 +1056,12 @@ static void print_json(const metrics_t *m, int T, int threads) {
         printf("\"ns_dec_total\":%.1f,", m->ns_decode_total);
     }
     printf("\"weight_bits\":%.4f,", g_wcount ? g_wbits / g_wcount : 0);
+    {
+        uint64_t a[8] = {0};
+        for (int t = 0; t < MAXTHR; t++) for (int k = 0; k < 8; k++) a[k] += g_att[t][k];
+        if (a[0]) printf("\"att_keys\":%llu,\"att_drop_frac\":%.6f,\"att_bound_skip_frac\":%.6f,",
+                         (unsigned long long)a[0], (double)a[1] / a[0], (double)a[2] / a[0]);
+    }
     printf("\"wall_s\":%.2f}\n", m->wall_s);
 }
 
