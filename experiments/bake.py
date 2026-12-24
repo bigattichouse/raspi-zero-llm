@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Run a robust design CSV through q3lm and print a results CSV.
 
-usage: bake.py DESIGN.csv [--gen] [--threads N] [--fixed k=v ...] > results.csv
+usage: bake.py DESIGN.csv [--gen] [--threads N] [--model NAME] [--fixed k=v ...] > results.csv
+
+--model NAME uses ../model/NAME and data/<name lower case>/ (eval, prompts, ref).
 
 The design header gives the factor names. Each row sets Q3_<factor>.
 Factors that are not in the design stay at level 0 (exact / scalar), or
@@ -26,16 +28,26 @@ def load_cache():
             c[r["key"]] = r["result"]
     return c
 
-def run(cfg, gen, threads, cache):
+EXTRA_DEFAULT = {"wq": "f32", "mul": "exact", "silu": "exact"}
+
+def run(cfg, gen, threads, cache, model=None):
     key = json.dumps([[f, cfg.get(f, "0")] for f in FACTORS] + [gen, threads])
-    if cfg.get("wq", "f32") not in ("f32", "0"):   # new factor: keep old cache keys valid
-        key = json.dumps([[f, cfg.get(f, "0")] for f in FACTORS + ["wq"]] + [gen, threads])
+    extra = any(cfg.get(k, d) not in (d, "0") for k, d in EXTRA_DEFAULT.items())
+    if model or extra:   # newer factors and models: a full key; older cache keys stay valid
+        key = json.dumps([sorted(cfg.items()), gen, threads, model])
     if key in cache:
         return cache[key]
     env = {k: v for k, v in os.environ.items() if not k.startswith(("Q3_", "MORRIS_", "SOBOL_", "TAGUCHI_", "OFAT_", "GRID_", "ROBUST_"))}
     for f, v in cfg.items():
-        env["Q3_" + f] = v
+        if f == "MUL_SITES":
+            env["Q3_MUL_SITES"] = v
+        else:
+            env["Q3_" + f] = v
     cmd = [os.path.join(ROOT, "q3lm"), "--threads", str(threads), "--all"] + (["--gen"] if gen else [])
+    if model:
+        dd = os.path.join("data", model.lower())
+        cmd += ["--model", os.path.join("..", "model", model), "--eval", f"{dd}/eval.ids",
+                "--prompts", f"{dd}/prompts.ids", "--ref", f"{dd}/ref"]
     out = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True)
     if out.returncode != 0:
         sys.exit(f"q3lm failed for {cfg}: {out.stderr}")
@@ -50,9 +62,11 @@ def run(cfg, gen, threads, cache):
 
 def main():
     a = sys.argv[1:]
-    design, gen, threads, fixed = a[0], "--gen" in a, 16, {}
+    design, gen, threads, fixed, model = a[0], "--gen" in a, 16, {}, None
     if "--threads" in a:
         threads = int(a[a.index("--threads") + 1])
+    if "--model" in a:
+        model = a[a.index("--model") + 1]
     if "--fixed" in a:
         for kv in a[a.index("--fixed") + 1:]:
             if kv.startswith("--"):
@@ -66,7 +80,7 @@ def main():
     for i, row in enumerate(rows):
         cfg = dict(fixed)
         cfg.update({k: v for k, v in row.items() if k != "run_id"})
-        r = run(cfg, gen, threads, cache)
+        r = run(cfg, gen, threads, cache, model)
         w.writerow([row["run_id"]] + [r.get(m, "") for m in METRICS])
         sys.stdout.flush()
         print(f"[{i+1}/{len(rows)}] {cfg} -> kl {r['kl_mean']:.3e} top1 {r['top1_agree']:.4f}", file=sys.stderr)

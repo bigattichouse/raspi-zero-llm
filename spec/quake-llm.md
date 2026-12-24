@@ -190,3 +190,13 @@ spread up to 20x, so the times are not final):
 - sin/cos: poly_hi (6.3 ps, error 3.8e-7) is 2.3x faster than exact. The native instructions are faster (4.3 ps) but have error 1.7e-4 at angles to 1792 rad.
 - Fused kernels are memory-bound: all levels give the same time within noise.
 - Open: a clean run on an idle GPU, and a CUDA run (`make q3gpu-cuda CUDA_ARCH=sm_XX`).
+
+## 12. Scaling across models (E10)
+
+Question: do larger models tolerate the approximations (and weight quantization) better?
+
+- The engine reads `config.json` and supports gemma3 and qwen3 (dense). Differences handled: embedding scale, norm weight (1 + w or w), post-norms, GQA (NKV < NH), sliding window, RoPE bases, activation, stop tokens, sharded safetensors, tied or separate LM head.
+- New factor `silu` (qwen3 MLP): exact, sigexp (x * rcp(1 + exp(-x)) with the selected exp AND rcp levels), pade7, pade3 (0.5 x (1 + tanh(x/2))), f16tab. The gelu factor has no effect on qwen3; the silu factor has no effect on gemma3.
+- Data for each model in `data/<model>/` (`tools/make_eval.py MODEL_DIR OUT_DIR`): the same texts, with the chat turns in the model's own template.
+- R1 (2026-12-24): Qwen3-0.6B PASS: 220 positions, max logit difference 5.2e-5, KL 8.7e-12, top-1 1.000. Gemma regression after the change: bit-exact (lp_maxabs 0, 5/5 generations).
+- Models: gemma-3-270m-it (done), Qwen3-0.6B (running), Qwen3-1.7B (next). Qwen3.5 hybrids (linear attention) need more engine work.

@@ -24,10 +24,10 @@
 
 /* ---------- factors and levels ---------- */
 
-enum { F_RSQRT, F_RCP, F_EXP, F_GELU, F_TRIG, F_SIMD, F_WQ, F_MUL, F_COUNT };
+enum { F_RSQRT, F_RCP, F_EXP, F_GELU, F_TRIG, F_SIMD, F_WQ, F_MUL, F_SILU, F_COUNT };
 
 static const char *const Q3_FACTOR_NAMES[F_COUNT] = {
-    "rsqrt", "rcp", "exp", "gelu", "trig", "simd", "wq", "mul"};
+    "rsqrt", "rcp", "exp", "gelu", "trig", "simd", "wq", "mul", "silu"};
 
 enum { RSQ_EXACT, RSQ_QUAKE0, RSQ_QUAKE1, RSQ_QUAKE2, RSQ_HW0, RSQ_HW1 };
 enum { RCP_EXACT, RCP_SEED0, RCP_SEED1, RCP_SEED2, RCP_HW0, RCP_HW1 };
@@ -39,6 +39,10 @@ enum { WQ_F32, WQ_Q8_0, WQ_Q4_0 };   /* weight format; not a math function */
 /* mul: exact = OpenBLAS (reference); custom = the q3 kernel with exact multiply
  * (checks the kernel); mitchell, lmul = approximate multiply in the q3 kernel. */
 enum { MUL_EXACT, MUL_CUSTOM, MUL_MITCHELL, MUL_LMUL, MUL_ILM1, MUL_ILM2, MUL_ILM3 };
+/* silu (Qwen MLP activation): sigexp = x * rcp(1 + exp(-x)) with the selected
+ * exp AND rcp levels; pade7, pade3 = 0.5 x (1 + tanh(x/2)) with the Pade tanh;
+ * f16tab = fp16 lookup table. */
+enum { SILU_EXACT, SILU_SIGEXP, SILU_PADE7, SILU_F16TAB, SILU_PADE3 };
 
 static const char *const Q3_LEVELS[F_COUNT][8] = {
     {"exact", "quake0", "quake1", "quake2", "hw0", "hw1", NULL},
@@ -49,6 +53,7 @@ static const char *const Q3_LEVELS[F_COUNT][8] = {
     {"scalar", "avx2", NULL},
     {"f32", "q8_0", "q4_0", NULL},
     {"exact", "custom", "mitchell", "lmul", "ilm1", "ilm2", "ilm3", NULL},
+    {"exact", "sigexp", "pade7", "f16tab", "pade3", NULL},
 };
 
 typedef struct { int lv[F_COUNT]; } q3cfg;
@@ -532,4 +537,88 @@ static inline void q3_sincos(const float *x, float *s, float *c, int n) {
     sincos_lv(Q3.lv[F_TRIG], Q3.lv[F_SIMD], x, s, c, n);
 }
 
+
+#ifndef Q3MATH_SILU
+#define Q3MATH_SILU
+/* ---------- vector rcp levels (for silu sigexp) ---------- */
+static inline __m256 rcp_lv_v(int lv, __m256 x) {
+    __m256 y;
+    int steps = 0;
+    switch (lv) {
+    case RCP_SEED0: case RCP_SEED1: case RCP_SEED2:
+        y = _mm256_castsi256_ps(_mm256_sub_epi32(_mm256_set1_epi32(0x7ef311c3), _mm256_castps_si256(x)));
+        steps = lv - RCP_SEED0;
+        break;
+    case RCP_HW0: case RCP_HW1:
+        y = _mm256_rcp_ps(x);
+        steps = lv - RCP_HW0;
+        break;
+    default: return _mm256_div_ps(_mm256_set1_ps(1.0f), x);
+    }
+    for (int i = 0; i < steps; i++) y = _mm256_mul_ps(y, _mm256_sub_ps(_mm256_set1_ps(2.0f), _mm256_mul_ps(x, y)));
+    return y;
+}
+
+/* ---------- SiLU ---------- */
+static float SILU_TAB[65536];
+static int silu_tab_ready;
+static void silu_tab_init(void) {
+    if (silu_tab_ready) return;
+    for (int i = 0; i < 65536; i++) {
+        float x = fp16_to_f32((uint16_t)i);
+        SILU_TAB[i] = x / (1.0f + expf(-x));
+    }
+    silu_tab_ready = 1;
+}
+
+static inline float silu_lv_s(int lv, int elv, int rlv, float x) {
+    switch (lv) {
+    case SILU_SIGEXP: return x * rcp_lv(rlv, 1.0f + exp_lv_s(elv, -x));
+    case SILU_PADE7: return 0.5f * x * (1.0f + tanh_pade7(0.5f * x));
+    case SILU_PADE3: return 0.5f * x * (1.0f + tanh_pade3(0.5f * x));
+    case SILU_F16TAB:
+        if (x <= -20.0f) return 0.0f;
+        if (x >= 20.0f) return x;
+        return SILU_TAB[f32_to_fp16(x)];
+    default: return x / (1.0f + expf(-x));
+    }
+}
+
+static inline __m256 silu_lv_v(int lv, int elv, int rlv, __m256 x) {
+    const __m256 one = _mm256_set1_ps(1.0f), half = _mm256_set1_ps(0.5f);
+    switch (lv) {
+    case SILU_SIGEXP:
+        return _mm256_mul_ps(x, rcp_lv_v(rlv, _mm256_add_ps(one, exp_lv_v(elv, _mm256_sub_ps(_mm256_setzero_ps(), x)))));
+    case SILU_PADE7: case SILU_PADE3: {
+        float b[8], o[8];
+        _mm256_storeu_ps(b, x);
+        for (int i = 0; i < 8; i++) o[i] = silu_lv_s(lv, elv, rlv, b[i]);   /* scalar inside; quality only */
+        return _mm256_loadu_ps(o);
+    }
+    case SILU_F16TAB: {
+        __m128i h = _mm256_cvtps_ph(x, _MM_FROUND_TO_NEAREST_INT);
+        __m256 g = _mm256_i32gather_ps(SILU_TAB, _mm256_cvtepu16_epi32(h), 4);
+        g = _mm256_blendv_ps(g, _mm256_setzero_ps(), _mm256_cmp_ps(x, _mm256_set1_ps(-20.0f), _CMP_LE_OQ));
+        return _mm256_blendv_ps(g, x, _mm256_cmp_ps(x, _mm256_set1_ps(20.0f), _CMP_GE_OQ));
+    }
+    default:
+        (void)half;
+        return _mm256_div_ps(x, _mm256_add_ps(one, _ZGVdN8v_expf(_mm256_sub_ps(_mm256_setzero_ps(), x))));
+    }
+}
+
+static void silu_lv(int lv, int elv, int rlv, int simd, float *x, int n) {
+    if (lv == SILU_F16TAB) silu_tab_init();
+    int i = 0;
+    if (simd == SIMD_AVX2) {
+        for (; i + 8 <= n; i += 8) _mm256_storeu_ps(x + i, silu_lv_v(lv, elv, rlv, _mm256_loadu_ps(x + i)));
+        for (; i < n; i++) x[i] = silu_lv_s(lv, elv, rlv, x[i]);
+        return;
+    }
+    for (; i < n; i++) x[i] = silu_lv_s(lv, elv, rlv, x[i]);
+}
+static inline void q3_silu(float *x, int n) {
+    silu_lv(Q3.lv[F_SILU], Q3.lv[F_EXP], Q3.lv[F_RCP], Q3.lv[F_SIMD], x, n);
+}
+#endif
 #endif

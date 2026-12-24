@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """R1 check: compare q3lm exact logits with HF transformers fp32 logits.
 
-Reads data/eval.ids and data/q3_logits_s8.f32 (every 8th position, from
-q3lm --make-ref --dump-logits FILE 8). Prints the agreement statistics.
+usage: hf_ref.py [STRIDE] [MODEL_DIR] [DATA_DIR]   (default 8 ../model/gemma-3-270M-it data)
+Reads DATA_DIR/eval.ids and DATA_DIR/q3_logits_s8.f32 (every STRIDE-th position,
+from q3lm --make-ref --dump-logits FILE STRIDE). Prints the agreement statistics.
 """
 import sys
 import numpy as np
@@ -10,12 +11,16 @@ import torch
 from transformers import AutoModelForCausalLM
 
 stride = int(sys.argv[1]) if len(sys.argv) > 1 else 8
-V = 262144
-ids = [int(x) for x in open("data/eval.ids").read().split()]
-q3 = np.fromfile("data/q3_logits_s8.f32", dtype=np.float32).reshape(-1, V)
+mdir = sys.argv[2] if len(sys.argv) > 2 else "../model/gemma-3-270M-it"
+ddir = sys.argv[3] if len(sys.argv) > 3 else "data"
+import json
+cfg = json.load(open(f"{mdir}/config.json"))
+V = cfg.get("text_config", cfg)["vocab_size"]
+ids = [int(x) for x in open(f"{ddir}/eval.ids").read().split()]
+q3 = np.fromfile(f"{ddir}/q3_logits_s8.f32", dtype=np.float32).reshape(-1, V)
 
-torch.set_num_threads(16)
-model = AutoModelForCausalLM.from_pretrained("../model/gemma-3-270M-it", torch_dtype=torch.float32,
+torch.set_num_threads(8)
+model = AutoModelForCausalLM.from_pretrained(mdir, dtype=torch.float32,
                                              attn_implementation="eager")
 model.eval()
 with torch.no_grad():

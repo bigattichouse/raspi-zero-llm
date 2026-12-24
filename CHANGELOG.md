@@ -30,6 +30,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Levels `ilm1`, `ilm2`, `ilm3` (iterative logarithmic multiplier) and `tools/mulerr.c`. Pre-registered KL predictions held to 0.66 to 0.83; ilm3 on every multiply gives KL 3.3e-6, top-1 99.94 %.
 
+- The engine reads `config.json`: gemma3 and qwen3 (GQA, sharded weights, separate LM head). Factor `silu` with the sigexp level on the exp and rcp levels. Qwen3-0.6B passes R1. Spec section 12.
+- `tools/make_eval.py`, `tools/hf_ref.py`, `tools/decode.py` take the model directory; `experiments/bake.py --model NAME`.
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.
@@ -38,5 +41,6 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Scalar clamps use `minss`/`maxss` and `cvtss2si`. The libm min, max, and lrint functions were library calls, and they made scalar Schraudolph exp slower than libm `expf`.
 
 ### Fixed
+- `experiments/bake.py` did not put the mul and silu factors in the cache key.
 - `q3bench` distribution names contained commas, which moved the CSV columns. The names now use `:`.
 - OpenMP workers spun after each parallel region and took CPU time from the OpenBLAS threads. The engine now starts again with `OMP_WAIT_POLICY=PASSIVE`.
