@@ -252,3 +252,7 @@ Factors attcull (off, t20, t16, t12, t8, t4: drop keys with score < max - T) and
 - Exact block bounds: 0 % of keys skippable on all three models (prediction < 20 %).
 - kvq q8old: KL 1.7e-4 to 6.0e-4; q8all: 1.1e-3 to 1.4e-2 (6x to 60x more); q4old: 4e-2 to 9e-2; q4all: 0.26 to 2.4.
 - Conclusion: precision of recent context matters, precision of old context does not (level of detail). See docs/attention_lod.md.
+
+## 18. Draft and verify (E19, 2026-12-24)
+
+Qwen3-0.6B as draft for Qwen3-1.7B (same tokenizer). Acceptance alpha: 0.674 on the eval text, 0.827 on the target's own greedy answers. Bandwidth-bound speedup estimate E*B_t/(B_t + K*B_d) with Q8_0 sizes: 1.26x (K=2) and 1.51x (K=3). Prompt lookup accepts 1.6 % to 9.7 % of positions on the eval text. Prediction (alpha 0.7-0.8, 1.2x-1.4x): alpha slightly lower on the eval text, speedup inside the range. See docs/speculative.md.

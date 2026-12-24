@@ -55,6 +55,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Factors `attcull` and `kvq` and the Q3_ATTBOUND analysis (E17, E18): int8 keys and values for old context cost 6x to 60x less KL than for all context; threshold culling drops 22 % to 36 % of attention terms near the noise floor; exact block bounds skip nothing. `docs/attention_lod.md`.
 
+- E19 speculative-decoding analysis (`tools/spec_decode.py`, `docs/speculative.md`): Qwen3-0.6B drafting for Qwen3-1.7B, alpha 0.83 on the target's own answers, estimated 1.5x bandwidth-bound decode.
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.
