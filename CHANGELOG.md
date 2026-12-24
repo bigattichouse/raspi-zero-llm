@@ -44,6 +44,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Hybrid levels (E13): exp tab8p3/tab64p2, rsqrt/rcp tab1, gelu/silu lin256/lin1024 and unbiased lin256u/lin1024u. Unbiasing the interpolation knots cut KL 12x to 36x (pre-registered >= 10x). Code and activation histograms (`tools/code_histograms.py`, `tools/act_hit_rates.py`). `docs/tables.md`.
 
+- `docs/engine_tricks.md`: game-engine speedups from mipmapping (1983) to Nanite (2021), including Doom, Quake, Crash Bandicoot, Half-Life 2, CryEngine 1 to 3, Halo 3, Killzone 2, id Tech 5, AC Unity, SVGF, DLSS, with LLM analogues, status, sources, and a raycasting section.
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.
