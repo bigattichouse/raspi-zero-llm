@@ -247,7 +247,6 @@ static inline int mul_on(int site) { return Q3.lv[F_MUL] != MUL_EXACT && g_site[
 #define QT 16
 #define QO 16
 static void qmatmul(float *Y, const float *X, const float *W, int T, int in, int out, int lv) {
-    const __m256i bias = _mm256_set1_epi32(mul_bias(lv));
     const int approx = lv >= MUL_MITCHELL;
     int ntb = (T + QT - 1) / QT, nob = (out + QO - 1) / QO;
 #pragma omp parallel for schedule(dynamic, 4)
@@ -263,10 +262,10 @@ static void qmatmul(float *Y, const float *X, const float *W, int T, int in, int
                 if (approx) {
                     for (int i = 0; i < in; i += 8) {
                         __m256 wv = _mm256_loadu_ps(w + i);
-                        a0 = _mm256_add_ps(a0, mul_approx_v(_mm256_loadu_ps(x0 + i), wv, bias));
-                        if (nt > 1) a1 = _mm256_add_ps(a1, mul_approx_v(_mm256_loadu_ps(x0 + in + i), wv, bias));
-                        if (nt > 2) a2 = _mm256_add_ps(a2, mul_approx_v(_mm256_loadu_ps(x0 + 2 * in + i), wv, bias));
-                        if (nt > 3) a3 = _mm256_add_ps(a3, mul_approx_v(_mm256_loadu_ps(x0 + 3 * in + i), wv, bias));
+                        a0 = _mm256_add_ps(a0, mul_lv_v(lv, _mm256_loadu_ps(x0 + i), wv));
+                        if (nt > 1) a1 = _mm256_add_ps(a1, mul_lv_v(lv, _mm256_loadu_ps(x0 + in + i), wv));
+                        if (nt > 2) a2 = _mm256_add_ps(a2, mul_lv_v(lv, _mm256_loadu_ps(x0 + 2 * in + i), wv));
+                        if (nt > 3) a3 = _mm256_add_ps(a3, mul_lv_v(lv, _mm256_loadu_ps(x0 + 3 * in + i), wv));
                     }
                 } else {
                     for (int i = 0; i < in; i += 8) {
@@ -382,12 +381,11 @@ static void attend(float *out, const float *q, int l, int lo, int p) {
     {
         TB();
         if (mul_on(SITE_ATTN) && Q3.lv[F_MUL] >= MUL_MITCHELL) {
-            const __m256i bias = _mm256_set1_epi32(mul_bias(Q3.lv[F_MUL]));
             for (int j = 0; j < n; j++) {
                 const float *kr = kc + (size_t)j * HD;
                 __m256 acc = _mm256_setzero_ps();
                 for (int i = 0; i < HD; i += 8)
-                    acc = _mm256_add_ps(acc, mul_approx_v(_mm256_loadu_ps(q + i), _mm256_loadu_ps(kr + i), bias));
+                    acc = _mm256_add_ps(acc, mul_lv_v(Q3.lv[F_MUL], _mm256_loadu_ps(q + i), _mm256_loadu_ps(kr + i)));
                 sc[j] = hsum256(acc) * 0.0625f;
             }
         } else
@@ -412,12 +410,11 @@ static void attend(float *out, const float *q, int l, int lo, int p) {
         __m256 acc[HD / 8];
         for (int i = 0; i < HD / 8; i++) acc[i] = _mm256_setzero_ps();
         if (mul_on(SITE_ATTN) && Q3.lv[F_MUL] >= MUL_MITCHELL) {
-            const __m256i bias = _mm256_set1_epi32(mul_bias(Q3.lv[F_MUL]));
             for (int j = 0; j < n; j++) {
                 __m256 pj = _mm256_set1_ps(sc[j]);
                 const float *vr = vc + (size_t)j * HD;
                 for (int i = 0; i < HD / 8; i++)
-                    acc[i] = _mm256_add_ps(acc[i], mul_approx_v(pj, _mm256_loadu_ps(vr + 8 * i), bias));
+                    acc[i] = _mm256_add_ps(acc[i], mul_lv_v(Q3.lv[F_MUL], pj, _mm256_loadu_ps(vr + 8 * i)));
             }
         } else
             for (int j = 0; j < n; j++) {
@@ -496,9 +493,8 @@ static void forward(const int *tok, int T, int pos0) {
         {
             TB();
             if (mul_on(SITE_FFMUL) && Q3.lv[F_MUL] >= MUL_MITCHELL) {
-                const __m256i bias = _mm256_set1_epi32(mul_bias(Q3.lv[F_MUL]));
-                for (size_t i = 0; i < (size_t)T * FF; i += 8)   /* FF % 8 == 0 */
-                    _mm256_storeu_ps(W.g + i, mul_approx_v(_mm256_loadu_ps(W.g + i), _mm256_loadu_ps(W.u + i), bias));
+                    for (size_t i = 0; i < (size_t)T * FF; i += 8)   /* FF % 8 == 0 */
+                    _mm256_storeu_ps(W.g + i, mul_lv_v(Q3.lv[F_MUL], _mm256_loadu_ps(W.g + i), _mm256_loadu_ps(W.u + i)));
             } else
                 for (size_t i = 0; i < (size_t)T * FF; i++) W.g[i] *= W.u[i];
             TE(TC_OTHER);

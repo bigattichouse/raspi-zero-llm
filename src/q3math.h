@@ -38,7 +38,7 @@ enum { SIMD_SCALAR, SIMD_AVX2 };
 enum { WQ_F32, WQ_Q8_0, WQ_Q4_0 };   /* weight format; not a math function */
 /* mul: exact = OpenBLAS (reference); custom = the q3 kernel with exact multiply
  * (checks the kernel); mitchell, lmul = approximate multiply in the q3 kernel. */
-enum { MUL_EXACT, MUL_CUSTOM, MUL_MITCHELL, MUL_LMUL };
+enum { MUL_EXACT, MUL_CUSTOM, MUL_MITCHELL, MUL_LMUL, MUL_ILM1, MUL_ILM2, MUL_ILM3 };
 
 static const char *const Q3_LEVELS[F_COUNT][8] = {
     {"exact", "quake0", "quake1", "quake2", "hw0", "hw1", NULL},
@@ -48,7 +48,7 @@ static const char *const Q3_LEVELS[F_COUNT][8] = {
     {"exact", "poly_hi", "poly_lo", NULL},
     {"scalar", "avx2", NULL},
     {"f32", "q8_0", "q4_0", NULL},
-    {"exact", "custom", "mitchell", "lmul", NULL},
+    {"exact", "custom", "mitchell", "lmul", "ilm1", "ilm2", "ilm3", NULL},
 };
 
 typedef struct { int lv[F_COUNT]; } q3cfg;
@@ -190,6 +190,53 @@ static inline __m256 mul_approx_v(__m256 a, __m256 b, __m256i bias) {
 }
 
 static inline int32_t mul_bias(int lv) { return lv == MUL_LMUL ? MUL_BIAS_LMUL : MUL_BIAS_MITCHELL; }
+
+/* Iterative logarithmic multiplier (Babic, Avramovic, Bulic 2011), float form.
+ * For x = 2^ex (1 + mx), y = 2^ey (1 + my), x, y >= 0:
+ *   x y = 2^(ex+ey) (1 + mx + my) + (2^ex mx)(2^ey my).
+ * The basic block keeps the first term. Its error is the second term, which is
+ * a product of the two residuals x - 2^ex and y - 2^ey; each correction step
+ * applies the basic block to those residuals. Max relative error: 25 % with no
+ * correction, then about 1/4 of the last value for each step. The scaling by
+ * 2^(ex+ey) is an exponent add; the other operations are adds and bit masks. */
+static inline __m256 ilm_block_v(__m256 x, __m256 y, __m256 *rx, __m256 *ry) {
+    const __m256i em = _mm256_set1_epi32(0x7f800000), mm = _mm256_set1_epi32(0x007fffff),
+                  one = _mm256_set1_epi32(0x3f800000);
+    __m256i bx = _mm256_castps_si256(x), by = _mm256_castps_si256(y);
+    __m256i ex = _mm256_and_si256(bx, em), ey = _mm256_and_si256(by, em);
+    __m256 px = _mm256_castsi256_ps(ex), py = _mm256_castsi256_ps(ey);   /* 2^ex, 2^ey (0 for 0) */
+    __m256 mx = _mm256_sub_ps(_mm256_castsi256_ps(_mm256_or_si256(_mm256_and_si256(bx, mm), one)), _mm256_set1_ps(1.0f));
+    __m256 my = _mm256_sub_ps(_mm256_castsi256_ps(_mm256_or_si256(_mm256_and_si256(by, mm), one)), _mm256_set1_ps(1.0f));
+    __m256 v = _mm256_add_ps(_mm256_add_ps(_mm256_set1_ps(1.0f), mx), my);     /* in [1, 3) */
+    /* v * 2^(ex+ey): add (ex - bias) + (ey - bias) to the exponent of v. */
+    __m256i sh = _mm256_sub_epi32(_mm256_add_epi32(ex, ey), _mm256_slli_epi32(one, 1));
+    __m256i r = _mm256_add_epi32(_mm256_castps_si256(v), sh);
+    /* Zero when an operand is 0 or the result is under the normal range. */
+    __m256i ok = _mm256_and_si256(_mm256_cmpgt_epi32(ex, _mm256_setzero_si256()), _mm256_cmpgt_epi32(ey, _mm256_setzero_si256()));
+    ok = _mm256_and_si256(ok, _mm256_cmpgt_epi32(r, _mm256_set1_epi32(0x007fffff)));
+    *rx = _mm256_sub_ps(x, px);   /* exact: 2^ex <= x < 2^(ex+1) */
+    *ry = _mm256_sub_ps(y, py);
+    return _mm256_castsi256_ps(_mm256_and_si256(r, ok));
+}
+
+static inline __m256 mul_ilm_v(__m256 a, __m256 b, int steps) {
+    const __m256 absm = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fffffff));
+    __m256 sgn = _mm256_andnot_ps(absm, _mm256_xor_ps(a, b));
+    __m256 x = _mm256_and_ps(a, absm), y = _mm256_and_ps(b, absm), rx, ry;
+    __m256 p = ilm_block_v(x, y, &rx, &ry);
+    for (int k = 0; k < steps; k++) p = _mm256_add_ps(p, ilm_block_v(rx, ry, &rx, &ry));
+    return _mm256_or_ps(p, sgn);
+}
+
+/* One entry point for the approximate levels. lv >= MUL_MITCHELL. */
+static inline __m256 mul_lv_v(int lv, __m256 a, __m256 b) {
+    switch (lv) {
+    case MUL_ILM1: return mul_ilm_v(a, b, 1);
+    case MUL_ILM2: return mul_ilm_v(a, b, 2);
+    case MUL_ILM3: return mul_ilm_v(a, b, 3);
+    default: return mul_approx_v(a, b, _mm256_set1_epi32(mul_bias(lv)));
+    }
+}
 
 /* ---------- libmvec (glibc AVX2 vector libm) ---------- */
 

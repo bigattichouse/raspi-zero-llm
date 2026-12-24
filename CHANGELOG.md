@@ -28,6 +28,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Factor `mul` (exact, custom, mitchell, lmul) with sites proj, attn, ffmul, lmhead (`Q3_MUL_SITES`), q3 AVX2 matmul kernel, and E7 results: KL 0.065 to 0.09 on all sites; site KLs add up. Spec section 10.
 
+- Levels `ilm1`, `ilm2`, `ilm3` (iterative logarithmic multiplier) and `tools/mulerr.c`. Pre-registered KL predictions held to 0.66 to 0.83; ilm3 on every multiply gives KL 3.3e-6, top-1 99.94 %.
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.

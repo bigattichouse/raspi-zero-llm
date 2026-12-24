@@ -166,7 +166,10 @@ Result E7 (2026-12-24, 8 threads, all with --gen):
 - The site KLs add up: mitchell sum 0.0905, measured all-sites 0.0902.
 - mitchell in the LM head gives ppl_ratio 0.940: the -3.8 % bias shrinks the logits, which acts as temperature 1.04 (see section 9). lmul removes the bias (ppl_ratio 1.024).
 - Conclusion: one-step log multiply is not close enough. It is like quake0 (no Newton step).
-- Next: levels `ilm1`, `ilm2`, the iterative logarithmic multiplier (Babic et al. 2011). It adds back the dropped mantissa cross term with Mitchell again, with shifts and adds only. This is the Newton step of the multiply.
+- Levels `ilm1`, `ilm2`, `ilm3`: the iterative logarithmic multiplier (Babic et al. 2011). Each step applies the basic block to the residual mantissas; this is the Newton step of the multiply. Per-multiply rms error (tools/mulerr.c): mitchell 5.0 %, lmul 3.2 %, ilm1 1.3 %, ilm2 0.18 %, ilm3 0.025 %.
+- Pre-registered prediction from KL ~ rms^2 (anchor: lmul): ilm1 1.1e-2, ilm2 2.1e-4, ilm3 4e-6. Measured: 7.3e-3, 1.5e-4, 3.3e-6 (0.66 to 0.83 of the prediction). Top-1: 96.8 %, 99.4 %, 99.94 %.
+- Conclusion: with 2 to 3 correction steps, log-domain multiply is close enough (ilm2 is 18x, ilm3 800x less KL than q8_0 weights).
+- Speed: the float-form ILM in this engine models the quality only; it is 12x to 25x slower than FMA on x86. The speed case is for hardware with no multiplier (FPGA, custom low-power logic, minimal cores). Most small CPUs (for example Cortex-M0+) have an integer multiplier, and int8/int16 multiply-accumulate is the usual method there.
 
 Expectation on this x86 CPU: slower than FMA (AVX2 does a fused multiply-add in one instruction). On x86 this experiment measures only quality. The speed claim needs a target without an FPU (for example RP2040 or Cortex-M0) or an operation-count model.
 
