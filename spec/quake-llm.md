@@ -199,4 +199,7 @@ Question: do larger models tolerate the approximations (and weight quantization)
 - New factor `silu` (qwen3 MLP): exact, sigexp (x * rcp(1 + exp(-x)) with the selected exp AND rcp levels), pade7, pade3 (0.5 x (1 + tanh(x/2))), f16tab. The gelu factor has no effect on qwen3; the silu factor has no effect on gemma3.
 - Data for each model in `data/<model>/` (`tools/make_eval.py MODEL_DIR OUT_DIR`): the same texts, with the chat turns in the model's own template.
 - R1 (2026-12-24): Qwen3-0.6B PASS: 220 positions, max logit difference 5.2e-5, KL 8.7e-12, top-1 1.000. Gemma regression after the change: bit-exact (lp_maxabs 0, 5/5 generations).
-- Models: gemma-3-270m-it (done), Qwen3-0.6B (running), Qwen3-1.7B (next). Qwen3.5 hybrids (linear attention) need more engine work.
+- Qwen3-0.6B E2 (32 configurations, 2026-12-24): each level is in the same class (free, close, costly) as on gemma-270m. KL ratio qwen/gemma: about 1 for rsqrt and rcp; 0.3 to 0.55 for exp, weight format, and multiply. The ILM ratio is constant (0.51 to 0.55) over 3 decades: the sensitivity of a model is one constant c_f for each factor. q4_0: KL 0.24 (gemma 0.78), top-1 75 %. The free bundle with silu=sigexp on poly3 exp and hw1 rcp: KL 3.5e-9, 5/5 generations.
+- Finding: the rcp magic seed is valid only to about 1.6e38. In silu sigexp, 1 + e^88 is past that and gives NaN. Fix: clamp the exp argument to 80 (silu(-80) is about -1e-33).
+- Limit: gemma and qwen differ in family and tokenizer as well as size. Qwen3-1.7B (same family and tokens as 0.6B) separates the size effect.
+- Models: gemma-3-270m-it (done), Qwen3-0.6B (done), Qwen3-1.7B (running). Qwen3.5 hybrids (linear attention) need more engine work.

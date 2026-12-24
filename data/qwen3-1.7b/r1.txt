@@ -1,0 +1,7 @@
+Loading weights:   0%|          | 0/311 [00:00<?, ?it/s]Loading weights:   0%|          | 1/311 [00:04<24:10,  4.68s/it]Loading weights: 100%|██████████| 311/311 [00:04<00:00, 66.33it/s]
+positions compared: 220 (stride 8, up to 1752)
+logit max abs diff: 3.338e-04   mean abs diff: 4.033e-06
+max abs diff in last 25% positions: 5.913e-05
+top1 agreement: 1.0000   KL(hf||q3) mean 5.769e-12 max 7.644e-11
+HF ppl over sampled positions: 18.3320
+R1: PASS

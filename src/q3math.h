@@ -573,7 +573,9 @@ static void silu_tab_init(void) {
 
 static inline float silu_lv_s(int lv, int elv, int rlv, float x) {
     switch (lv) {
-    case SILU_SIGEXP: return x * rcp_lv(rlv, 1.0f + exp_lv_s(elv, -x));
+    /* The exp argument is clamped to 80: 1 + e^88 is past the domain of the
+     * rcp magic seed (about 1.6e38), and silu(-80) is about -1e-33 anyway. */
+    case SILU_SIGEXP: return x * rcp_lv(rlv, 1.0f + exp_lv_s(elv, clampf(-x, -88.0f, 80.0f)));
     case SILU_PADE7: return 0.5f * x * (1.0f + tanh_pade7(0.5f * x));
     case SILU_PADE3: return 0.5f * x * (1.0f + tanh_pade3(0.5f * x));
     case SILU_F16TAB:
@@ -588,7 +590,7 @@ static inline __m256 silu_lv_v(int lv, int elv, int rlv, __m256 x) {
     const __m256 one = _mm256_set1_ps(1.0f), half = _mm256_set1_ps(0.5f);
     switch (lv) {
     case SILU_SIGEXP:
-        return _mm256_mul_ps(x, rcp_lv_v(rlv, _mm256_add_ps(one, exp_lv_v(elv, _mm256_sub_ps(_mm256_setzero_ps(), x)))));
+        return _mm256_mul_ps(x, rcp_lv_v(rlv, _mm256_add_ps(one, exp_lv_v(elv, v_clamp(_mm256_sub_ps(_mm256_setzero_ps(), x), -88.0f, 80.0f)))));
     case SILU_PADE7: case SILU_PADE3: {
         float b[8], o[8];
         _mm256_storeu_ps(b, x);
