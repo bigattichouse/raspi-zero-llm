@@ -15,7 +15,7 @@ import csv, json, os, subprocess, sys
 
 FACTORS = ["rsqrt", "rcp", "exp", "gelu", "trig", "simd"]
 METRICS = ["log10_kl", "kl_mean", "kl_p99", "kl_max", "top1_agree", "ppl_ratio", "lp_maxabs",
-           "gen_first_div", "gen_exact"]
+           "gen_first_div", "gen_exact", "captured", "target_miss", "ns_dec_lmhead", "ns_dec_matmul"]
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 CACHE = os.path.join(HERE, "cache.jsonl")
@@ -28,7 +28,7 @@ def load_cache():
             c[r["key"]] = r["result"]
     return c
 
-EXTRA_DEFAULT = {"wq": "f32", "mul": "exact", "silu": "exact", "aq": "f32"}
+EXTRA_DEFAULT = {"wq": "f32", "mul": "exact", "silu": "exact", "aq": "f32", "lmcull": "off"}
 
 def run(cfg, gen, threads, cache, model=None):
     key = json.dumps([[f, cfg.get(f, "0")] for f in FACTORS] + [gen, threads])

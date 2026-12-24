@@ -48,6 +48,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `docs/references.md`: sources for every method used, with cross-checks (fast inverse square root error matches Lomont's 1.7513e-3).
 
+- Factor `lmcull` (E14): culled LM head by vocabulary clusters. Gemma decode 1.72x (b30) to 1.93x (b20) faster at reverse KL 9.3e-3 to 1.4e-2; greedy outputs drift. Exact bounds and low-rank screening failed. `docs/vocab_culling.md`, `tools/vocab_clusters.py`, `tools/vocab_tree.py`, `tools/vocab_mip.py`.
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.

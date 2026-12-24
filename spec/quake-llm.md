@@ -225,3 +225,10 @@ Levels: exp tab8p3, tab64p2; rsqrt tab1, rcp tab1; gelu/silu lin256, lin1024 (kn
 - Activation-input histograms: GELU (gemma) |x| <= 8 for 99.997 %; SiLU (qwen) |x| <= 16 for 99.96 % to 99.97 %, max 273. Table ranges must be set from each model's histogram.
 - int8 code histograms (block-32): nearly uniform; 90 % of MACs need about 30k of 65k pairs; a 64x64 common-pair ROM covers 27 % to 35 %. Same on all three models.
 - See docs/tables.md.
+
+## 15. Visibility culling of the LM head (E14, 2026-12-24)
+
+Factor lmcull (off, b05, b10, b20, b30): score the clusters with the best centroid scores (1,024 k-means clusters, tools/vocab_clusters.py) up to the budget share of rows; truncate the other rows. Culled runs report reverse KL, captured mass, target_miss.
+- Gemma 3 270M, 1 thread: decode 52.0 ms/token (full) -> 30.2 (b30, 1.72x) and 26.9 (b20, 1.93x). Quality b30: captured 99.63 %, reverse KL 9.3e-3, top-1 99.78 %, 3/5 generations; b20: 99.28 %, 1.4e-2, 99.61 %, 1/5.
+- Failed predictions: exact cluster bounds scored 98.5 % of the vocabulary (radius 0.87 of the mean row norm in 640 dimensions); low-rank coarse screening ranked badly (flat spectrum); centroid and Gaussian tail estimates were worse than truncation (bias).
+- Conclusion: a speed/quality dial between Q8_0 and Q4_0, not close enough for unchanged greedy output. See docs/vocab_culling.md.

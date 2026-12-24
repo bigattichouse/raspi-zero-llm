@@ -24,10 +24,10 @@
 
 /* ---------- factors and levels ---------- */
 
-enum { F_RSQRT, F_RCP, F_EXP, F_GELU, F_TRIG, F_SIMD, F_WQ, F_MUL, F_SILU, F_AQ, F_COUNT };
+enum { F_RSQRT, F_RCP, F_EXP, F_GELU, F_TRIG, F_SIMD, F_WQ, F_MUL, F_SILU, F_AQ, F_LMCULL, F_COUNT };
 
 static const char *const Q3_FACTOR_NAMES[F_COUNT] = {
-    "rsqrt", "rcp", "exp", "gelu", "trig", "simd", "wq", "mul", "silu", "aq"};
+    "rsqrt", "rcp", "exp", "gelu", "trig", "simd", "wq", "mul", "silu", "aq", "lmcull"};
 
 enum { RSQ_EXACT, RSQ_QUAKE0, RSQ_QUAKE1, RSQ_QUAKE2, RSQ_HW0, RSQ_HW1, RSQ_TAB1 };
 enum { RCP_EXACT, RCP_SEED0, RCP_SEED1, RCP_SEED2, RCP_HW0, RCP_HW1, RCP_TAB1 };
@@ -48,6 +48,9 @@ enum { SILU_EXACT, SILU_SIGEXP, SILU_PADE7, SILU_F16TAB, SILU_PADE3, SILU_LIN256
  * activations for Q8_0/Q4_0 weights); q8row = int8 with one fp32 scale for
  * each token row. Attention (QK, PV) stays fp32. */
 enum { AQ_F32, AQ_Q8B32, AQ_Q8ROW };
+/* lmcull (E14): score only the vocabulary clusters with the best centroid
+ * scores, up to 5/10/20/30 % of the rows; the other rows are truncated (-inf). */
+enum { LMC_OFF, LMC_B05, LMC_B10, LMC_B20, LMC_B30 };
 
 static const char *const Q3_LEVELS[F_COUNT][10] = {
     {"exact", "quake0", "quake1", "quake2", "hw0", "hw1", "tab1", NULL},
@@ -60,6 +63,7 @@ static const char *const Q3_LEVELS[F_COUNT][10] = {
     {"exact", "custom", "mitchell", "lmul", "ilm1", "ilm2", "ilm3", NULL},
     {"exact", "sigexp", "pade7", "f16tab", "pade3", "lin256", "lin1024", "lin256u", "lin1024u", NULL},
     {"f32", "q8b32", "q8row", NULL},
+    {"off", "b05", "b10", "b20", "b30", NULL},
 };
 
 typedef struct { int lv[F_COUNT]; } q3cfg;

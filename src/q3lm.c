@@ -55,6 +55,12 @@ typedef struct {
     float *kc[MAXL], *vc[MAXL];                      /* KV cache [MAXCTX x KVD] */
     float inv_freq_local[MAXHD / 2], inv_freq_global[MAXHD / 2];
     int stop[2];                                     /* generation stop tokens */
+    /* lmcull: vocabulary clusters (tools/vocab_clusters.py) */
+    int nclu;
+    float *cent;                                     /* [nclu x D] centroids */
+    float *lm_sorted;                                /* LM-head rows in cluster order [V x D] */
+    int *row_of;                                     /* sorted position -> vocabulary id */
+    int *cstart;                                     /* [nclu + 1] first sorted row of each cluster */
 } model_t;
 
 static model_t M;
@@ -299,6 +305,35 @@ static void load_model(const char *dir) {
         M.inv_freq_local[i] = 1.0f / powf(ROPE_LOCAL, (float)(2 * i) / (float)HD);
         M.inv_freq_global[i] = 1.0f / powf(ROPE_GLOBAL, (float)(2 * i) / (float)HD);
     }
+}
+
+static void load_clusters(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { perror(path); fprintf(stderr, "hint: tools/vocab_clusters.py MODEL_DIR %s 1024\n", path); exit(1); }
+    int hd[3];
+    if (fread(hd, 4, 3, f) != 3 || hd[1] != V || hd[2] != D) { fprintf(stderr, "error: %s does not match the model\n", path); exit(1); }
+    int C = hd[0];
+    M.nclu = C;
+    M.cent = aligned_alloc(64, (size_t)C * D * 4);
+    int *assign = malloc(sizeof(int) * V);
+    if (fread(M.cent, 4, (size_t)C * D, f) != (size_t)C * D || fread(assign, 4, V, f) != (size_t)V) {
+        fprintf(stderr, "error: %s is short\n", path); exit(1);
+    }
+    fclose(f);
+    M.cstart = calloc(C + 1, sizeof(int));
+    for (int i = 0; i < V; i++) M.cstart[assign[i] + 1]++;
+    for (int c = 0; c < C; c++) M.cstart[c + 1] += M.cstart[c];
+    int *fill = malloc(sizeof(int) * C);
+    memcpy(fill, M.cstart, sizeof(int) * C);
+    M.row_of = malloc(sizeof(int) * V);
+    M.lm_sorted = aligned_alloc(64, (size_t)V * D * 4);
+    for (int i = 0; i < V; i++) {
+        int pos = fill[assign[i]]++;
+        M.row_of[pos] = i;
+        memcpy(M.lm_sorted + (size_t)pos * D, M.lmhead + (size_t)i * D, (size_t)D * 4);
+    }
+    free(fill);
+    free(assign);
 }
 
 /* ---------- kernels with fixed code (same for all configurations) ---------- */
@@ -639,7 +674,7 @@ static int read_ids_line(FILE *f, int *ids, int max) {
 /* ---------- metrics ---------- */
 
 typedef struct {
-    double kl_mean, kl_p99, kl_max, top1_agree, ppl, ppl_ref, lp_maxabs;
+    double kl_mean, kl_p99, kl_max, top1_agree, ppl, ppl_ref, lp_maxabs, captured, target_miss;
     double gen_first_div, gen_exact;
     int gen_ran;
     double ns_prefill[NTC], ns_decode[NTC], ns_prefill_total, ns_decode_total;
@@ -665,9 +700,48 @@ static void log_softmax(const float *z, float *lp, int *argmax) {
     *argmax = am;
 }
 
+/* lmcull: for each row, score the centroids, take the best clusters until the
+ * budget share of the vocabulary is reached, score their rows (one contiguous
+ * block each), and set every other logit to -inf. */
+static void lm_head_culled(float *logits, const float *h, int T) {
+    static const float budget[] = {0, 0.05f, 0.10f, 0.20f, 0.30f};
+    int C = M.nclu, want = (int)(budget[Q3.lv[F_LMCULL]] * V);
+    float *cs = malloc(sizeof(float) * C);
+    int *idx = malloc(sizeof(int) * C);
+    float *blk = falloc_aq(V);
+    for (int t = 0; t < T; t++) {
+        const float *ht = h + (size_t)t * D;
+        float *lt = logits + (size_t)t * V;
+        gemv1(C, D, M.cent, ht, cs);
+        for (int c = 0; c < C; c++) idx[c] = c;
+        /* partial selection: the best clusters first, until the budget is met */
+        int got = 0, nsel = 0;
+        while (got < want && nsel < C) {
+            int b = nsel;
+            for (int c = nsel + 1; c < C; c++) if (cs[idx[c]] > cs[idx[b]]) b = c;
+            int tmp = idx[nsel]; idx[nsel] = idx[b]; idx[b] = tmp;
+            int c = idx[nsel++];
+            got += M.cstart[c + 1] - M.cstart[c];
+        }
+        for (int i = 0; i < V; i++) lt[i] = -INFINITY;
+        for (int k = 0; k < nsel; k++) {
+            int c = idx[k], r0 = M.cstart[c], n = M.cstart[c + 1] - r0;
+            if (!n) continue;
+            gemv1(n, D, M.lm_sorted + (size_t)r0 * D, ht, blk);
+            for (int j = 0; j < n; j++) lt[M.row_of[r0 + j]] = blk[j];
+        }
+    }
+    free(cs); free(idx); free(blk);
+}
+
 static void lm_head(float *logits, const float *h, int T) {
     TB();
     h = aq_input(h, T, D);
+    if (Q3.lv[F_LMCULL] != LMC_OFF) {
+        lm_head_culled(logits, h, T);
+        TE(TC_LMHEAD);
+        return;
+    }
     if (mul_on(SITE_LMHEAD)) {
         qmatmul(logits, h, M.lmhead, T, D, V, Q3.lv[F_MUL]);
         TE(TC_LMHEAD);
@@ -719,6 +793,8 @@ static void eval_text(const int *tok, int T, const char *ref_path, int make_ref,
     float *logits = falloc((size_t)LM_CHUNK * V), *lp = falloc((size_t)LM_CHUNK * V);
     double *kl = malloc(sizeof(double) * P), *nll = malloc(sizeof(double) * P), *nll_ref = malloc(sizeof(double) * P);
     int *agree = malloc(sizeof(int) * P);
+    double *captured = calloc(P, sizeof(double));
+    int *miss = calloc(P, sizeof(int));
     double lpmax = 0;
 
     for (int t0 = 0; t0 < P; t0 += LM_CHUNK) {
@@ -735,15 +811,29 @@ static void eval_text(const int *tok, int T, const char *ref_path, int make_ref,
             nll[t] = -l[tok[t + 1]];
             if (make_ref) { kl[t] = 0; agree[t] = 1; nll_ref[t] = nll[t]; continue; }
             const float *r = ref + (size_t)t * V;
-            double k = 0, mx = 0;
+            double k = 0, mx = 0, capt = 0;
             float rm = -FLT_MAX;
             int ram = 0;
-            for (int j = 0; j < V; j++) {
-                double d = (double)r[j] - l[j];
-                k += exp((double)r[j]) * d;
-                if (fabs(d) > mx) mx = fabs(d);
-                if (r[j] > rm) { rm = r[j]; ram = j; }
-            }
+            if (Q3.lv[F_LMCULL] != LMC_OFF) {
+                /* Truncated distribution: reverse KL of the renormalized scored set,
+                 * and the reference mass inside the set. */
+                for (int j = 0; j < V; j++) {
+                    if (r[j] > rm) { rm = r[j]; ram = j; }
+                    if (isinf(l[j])) continue;
+                    k += exp((double)l[j]) * ((double)l[j] - r[j]);
+                    capt += exp((double)r[j]);
+                    double d = fabs((double)r[j] - l[j]);
+                    if (d > mx) mx = d;
+                }
+                captured[t] = capt;
+                if (isinf(l[tok[t + 1]])) { nll[t] = -r[tok[t + 1]]; miss[t] = 1; }
+            } else
+                for (int j = 0; j < V; j++) {
+                    double d = (double)r[j] - l[j];
+                    k += exp((double)r[j]) * d;
+                    if (fabs(d) > mx) mx = fabs(d);
+                    if (r[j] > rm) { rm = r[j]; ram = j; }
+                }
             kl[t] = k;
             agree[t] = (ram == am);
             nll_ref[t] = -r[tok[t + 1]];
@@ -755,9 +845,11 @@ static void eval_text(const int *tok, int T, const char *ref_path, int make_ref,
     if (df) fclose(df);
     if (ref) munmap(ref, bytes);
 
-    double ks = 0, ns = 0, nrs = 0;
-    int ag = 0;
-    for (int t = 0; t < P; t++) { ks += kl[t]; ns += nll[t]; nrs += nll_ref[t]; ag += agree[t]; }
+    double ks = 0, ns = 0, nrs = 0, cs_ = 0;
+    int ag = 0, ms = 0;
+    for (int t = 0; t < P; t++) { ks += kl[t]; ns += nll[t]; nrs += nll_ref[t]; ag += agree[t]; cs_ += captured[t]; ms += miss[t]; }
+    mt->captured = cs_ / P;
+    mt->target_miss = (double)ms / P;
     mt->kl_mean = ks / P;
     mt->ppl = exp(ns / P);
     mt->ppl_ref = exp(nrs / P);
@@ -766,7 +858,7 @@ static void eval_text(const int *tok, int T, const char *ref_path, int make_ref,
     qsort(kl, P, sizeof(double), cmp_d);
     mt->kl_p99 = kl[(int)(0.99 * (P - 1))];
     mt->kl_max = kl[P - 1];
-    free(logits); free(lp); free(kl); free(nll); free(nll_ref); free(agree);
+    free(logits); free(lp); free(kl); free(nll); free(nll_ref); free(agree); free(captured); free(miss);
 }
 
 /* ---------- greedy generation ---------- */
@@ -857,6 +949,8 @@ static void print_json(const metrics_t *m, int T, int threads) {
            m->kl_mean, m->kl_p99, m->kl_max, m->top1_agree, m->ppl, m->ppl_ref,
            m->ppl / m->ppl_ref, m->lp_maxabs);
     if (m->gen_ran) printf("\"gen_first_div\":%.3f,\"gen_exact\":%.0f,", m->gen_first_div, m->gen_exact);
+    if (Q3.lv[F_LMCULL] != LMC_OFF)
+        printf("\"kl_is_reverse_truncated\":1,\"captured\":%.6f,\"target_miss\":%.6f,", m->captured, m->target_miss);
     for (int c = 0; c < NTC; c++) printf("\"ns_%s\":%.1f,", TC_NAMES[c], m->ns_prefill[c]);
     printf("\"ns_total\":%.1f,", m->ns_prefill_total);
     if (m->gen_ran) {
@@ -975,6 +1069,13 @@ int main(int argc, char **argv) {
     load_model(model);
     fprintf(stderr, "loaded model in %.1f s; tsc %.3f GHz; %d eval tokens\n", now_s() - t0, g_tsc_ghz, T);
     work_alloc(T > 512 ? T : 512);
+    if (Q3.lv[F_LMCULL] != LMC_OFF) {
+        char cp[1024];
+        const char *slash = strrchr(refp, '/');
+        snprintf(cp, sizeof cp, "%.*svocab_c1024.bin", slash ? (int)(slash - refp + 1) : 0, refp);
+        const char *ev = getenv("Q3_VOCAB_CLUSTERS");
+        load_clusters(ev ? ev : cp);
+    }
 
     metrics_t mt = {0};
     char path[1024], gpath[1024];
