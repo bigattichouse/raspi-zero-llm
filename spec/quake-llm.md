@@ -244,3 +244,11 @@ E16 (pi/q3pi.c, tools/make_q3pi.py): a portable C99 decode engine with Q8_0 weig
 - Quality: generations equal to the exact model on 2-3 of 5 prompts; same class as q3lm with the same configuration (KL 6.9e-3).
 - Qwen3-0.6B (639 MB): 15.2 tok/s on 1 x86 core, 4/5 answers identical to exact. Qwen3-1.7B (1,838 MB): 5.7 tok/s, 4/5 identical.
 - Pre-registered predictions: Pi Zero v1.1 (Gemma 270M) 0.5-2 tok/s, ~1.5x with cull 0.3; Pi 3 Model B (Gemma 270M) 2-4 tok/s full, 3-6 with cull 0.3; Pi 400 (Qwen3-1.7B) 1.5-2.5 tok/s.
+
+## 17. Attention culling and KV level of detail (E17, E18, 2026-12-24)
+
+Factors attcull (off, t20, t16, t12, t8, t4: drop keys with score < max - T) and kvq (off, q8old, q8all, q4old, q4all; "old" = more than 128 positions before the query). Q3_ATTBOUND=1: exact 64-key block-bound analysis.
+- attcull t12: 22 % to 36 % of keys dropped at KL 4e-7 to 1.2e-6; t8: 64 % to 80 % at about 1e-3. Prediction (t12: > 80 % at the floor) failed.
+- Exact block bounds: 0 % of keys skippable on all three models (prediction < 20 %).
+- kvq q8old: KL 1.7e-4 to 6.0e-4; q8all: 1.1e-3 to 1.4e-2 (6x to 60x more); q4old: 4e-2 to 9e-2; q4all: 0.26 to 2.4.
+- Conclusion: precision of recent context matters, precision of old context does not (level of detail). See docs/attention_lod.md.

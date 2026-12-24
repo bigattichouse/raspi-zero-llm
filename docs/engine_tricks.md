@@ -46,10 +46,10 @@ Wolfenstein's raycaster starts from the output, one ray for each screen column, 
 ## What to test next, in order
 
 1. **Vocabulary tree for the LM head** (BSP + PVS + raycast + cluster culling). *Tested (E14, [vocab_culling.md](vocab_culling.md)): decode 1.7x to 1.9x faster on Gemma at a cost between Q8_0 and Q4_0; exact bounds fail in 640 dimensions.* The LM head is 62 % of the per-token multiplies of Gemma 3 270M and the largest read in decode (671 MB in fp32). With exact cluster bounds, the top-1 token is exact by construction; only the tail of the softmax is approximated. Measure: share of rows scored, KL, decode time.
-2. **Attention block bounds with early termination** (hierarchical Z + cluster culling + early ray termination). Measure KL against the share of keys and value rows skipped, at long context.
+2. **Attention block bounds with early termination** (hierarchical Z + cluster culling + early ray termination). *Tested (E17, [attention_lod.md](attention_lod.md)): exact block bounds skip 0 %; a score threshold drops 22 % to 36 % of exp and value work near the noise floor.*
 3. **Precision from the error budget** (Nanite). Per layer and per site, pick the cheapest level whose predicted KL share fits a budget; confirm with one run.
-4. **Level of detail for old context** (mipmap, Comanche, Quake distant models): int8 or int4 keys and values beyond N positions.
-5. **Baking** (lightmaps, radiosity normal maps): fold norm weights into the next matrix (exact); precompute layer-0 projections per token (memory against compute).
+4. **Level of detail for old context** (mipmap, Comanche, Quake distant models): int8 or int4 keys and values beyond N positions. *Tested (E18): int8 beyond 128 positions costs KL 1.7e-4 to 6e-4, 6x to 60x less than int8 for all positions.*
+5. **Baking** (lightmaps, radiosity normal maps): fold norm weights into the next matrix (exact); precompute layer-0 projections per token (memory against compute). *Computed, not run: the layer-0 bake saves about 1.4 % of compute for 1.6 GB of memory on Gemma 3 270M, a bad trade on small hardware.*
 
 ## Sources
 

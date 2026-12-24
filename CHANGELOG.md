@@ -53,6 +53,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Q3_WQ4 per-part q4_0 overrides and `weight_bits` in the report; E15 scan: no part of Gemma 3 270M is cheap at q4_0.
 - `pi/q3pi.c`, `pi/README.md`, `tools/make_q3pi.py`: portable potato engine (Q8_0 mmap, W8A8, table math, LM-head culling); 35 tok/s on one x86 core, 290 MB.
 
+- Factors `attcull` and `kvq` and the Q3_ATTBOUND analysis (E17, E18): int8 keys and values for old context cost 6x to 60x less KL than for all context; threshold culling drops 22 % to 36 % of attention terms near the noise floor; exact block bounds skip nothing. `docs/attention_lod.md`.
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.
