@@ -1,0 +1,414 @@
+/* q3pi.c - Small portable inference engine for gemma3 / qwen3 (decode, greedy).
+ *
+ * Built from the measured results of this project (spec/quake-llm.md):
+ *   - Q8_0 weights, memory-mapped (W8A8: block-32 int8 activations, int32 dot products)
+ *   - the portable "free" math levels (all measured at or near the noise floor):
+ *       rsqrt, rcp : 256-entry table seed + 1 Newton step   (tab1)
+ *       exp        : 8-entry table x cubic                   (tab8p3)
+ *       GELU, SiLU : unbiased 1024-segment interpolation table (lin1024u)
+ *       sin, cos   : quadrant reduction + Taylor 7/8         (poly_hi)
+ *   - optional LM-head culling: the vocabulary is stored in cluster order, so the
+ *     best clusters are one contiguous read each (E14)
+ * Plain C99. -fopenmp spreads the matrix-vector products over cores.
+ *
+ * usage: q3pi MODEL.q3pi [--prompts FILE] [--n N] [--cull F] [--ctx N] [--out FILE]
+ *   --prompts: token ids, one prompt per line (default: data/prompts.ids)
+ *   --cull F : score only the best clusters up to share F of the vocabulary (0 = all)
+ */
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+/* ---------- model ---------- */
+typedef struct { const uint8_t *p; int rows, cols; } qmat_t;   /* Q8_0: rows x cols/32 blocks of 34 bytes */
+typedef struct {
+    const float *ln_in, *ln_pa, *ln_pf, *ln_ff, *qn, *kn;
+    qmat_t wq, wk, wv, wo, wg, wu, wd;
+} layer_t;
+
+static int GEMMA, D, NL, NH, NKV, HD, FF, V, WINDOW, STOP0, STOP1, QD, KVD, NCLU;
+static float ROPE_L, ROPE_G, ASCALE;
+static const int32_t *TOK_OF, *POS_OF, *CSTART;
+static const float *CENT, *LN_FINAL;
+static qmat_t EMB, LMH;
+static layer_t *L;
+
+static const uint8_t *g_p;   /* file cursor */
+static const uint8_t *take(size_t n) {
+    uintptr_t a = (uintptr_t)g_p;
+    a = (a + 63) & ~(uintptr_t)63;
+    g_p = (const uint8_t *)a + n;
+    return (const uint8_t *)a;
+}
+static qmat_t take_q(int rows, int cols) { qmat_t m = {take((size_t)rows * (cols / 32) * 34), rows, cols}; return m; }
+static const float *take_f(int n) { return (const float *)take((size_t)n * 4); }
+
+static void load(const char *path) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) { perror(path); exit(1); }
+    struct stat st;
+    fstat(fd, &st);
+    const uint8_t *base = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (base == MAP_FAILED) { perror("mmap"); exit(1); }
+    close(fd);
+    if (memcmp(base, "Q3PI", 4)) { fprintf(stderr, "error: not a q3pi file\n"); exit(1); }
+    int32_t h[12];
+    memcpy(h, base + 4, sizeof h);
+    GEMMA = h[1]; D = h[2]; NL = h[3]; NH = h[4]; NKV = h[5]; HD = h[6]; FF = h[7]; V = h[8];
+    WINDOW = h[9]; STOP0 = h[10]; STOP1 = h[11];
+    float fl[3];
+    memcpy(fl, base + 4 + sizeof h, sizeof fl);
+    ROPE_L = fl[0]; ROPE_G = fl[1]; ASCALE = fl[2];
+    QD = NH * HD; KVD = NKV * HD;
+    g_p = base + 4 + sizeof h + sizeof fl;
+    TOK_OF = (const int32_t *)take((size_t)V * 4);
+    POS_OF = (const int32_t *)take((size_t)V * 4);
+    const int32_t *cs = (const int32_t *)take(4 * 1);
+    NCLU = cs[0];
+    g_p = (const uint8_t *)(cs + 1);   /* cstart follows the count directly */
+    CSTART = (const int32_t *)g_p;
+    g_p += (size_t)(NCLU + 1) * 4;
+    CENT = take_f(NCLU * D);
+    EMB = take_q(V, D);
+    LMH = EMB;   /* tied: the converter writes a separate head only when it is not tied */
+    LN_FINAL = take_f(D);
+    L = calloc(NL, sizeof(layer_t));
+    for (int l = 0; l < NL; l++) {
+        layer_t *y = &L[l];
+        y->ln_in = take_f(D); y->ln_pa = take_f(D);
+        if (GEMMA) { y->ln_pf = take_f(D); y->ln_ff = take_f(D); }
+        y->qn = take_f(HD); y->kn = take_f(HD);
+        y->wq = take_q(QD, D); y->wk = take_q(KVD, D); y->wv = take_q(KVD, D); y->wo = take_q(D, QD);
+        y->wg = take_q(FF, D); y->wu = take_q(FF, D); y->wd = take_q(D, FF);
+    }
+    if ((size_t)(g_p - base) > (size_t)st.st_size) { fprintf(stderr, "error: file is short\n"); exit(1); }
+}
+
+/* ---------- fp16 ---------- */
+static float H2F[65536];
+static void h2f_init(void) {
+    for (int i = 0; i < 65536; i++) {
+        uint32_t s = (i >> 15) & 1, e = (i >> 10) & 31, m = i & 1023, f;
+        float v;
+        if (e == 0) { v = ldexpf((float)m, -24); H2F[i] = s ? -v : v; continue; }
+        f = (e == 31) ? ((s << 31) | 0x7f800000u | (m << 13)) : ((s << 31) | ((e + 112) << 23) | (m << 13));
+        memcpy(&v, &f, 4);
+        H2F[i] = v;
+    }
+}
+static inline uint32_t f2u(float x) { uint32_t u; memcpy(&u, &x, 4); return u; }
+static inline float u2f(uint32_t u) { float x; memcpy(&x, &u, 4); return x; }
+/* Round a positive normal float to fp16 precision (10 mantissa bits). */
+static inline float to_half_prec(float x) { return u2f((f2u(x) + 0x1000u) & 0xffffe000u); }
+
+/* ---------- the free math levels (portable scalar forms of src/q3math.h) ---------- */
+static float RSQ_T[256], RCP_T[256], EXP_T8[8];
+static const float EXP2_T8P3[4] = {1.000000000e+00f, 6.931519508e-01f, 2.400347143e-01f, 5.795604363e-02f};
+#define ACT_N 1024
+static float ACT_T[ACT_N + 1], ACT_S[ACT_N], ACT_LO, ACT_HI, ACT_SCALE;
+
+static double gelu_d(double x) { return 0.5 * x * (1.0 + tanh(0.7978845608028654 * (x + 0.044715 * x * x * x))); }
+static double silu_d(double x) { return x / (1.0 + exp(-x)); }
+
+static void math_init(void) {
+    for (int i = 0; i < 256; i++) {
+        double sc = (i >> 7) ? 2.0 : 1.0, lo = sc * (1.0 + (i & 127) / 128.0), hi = sc * (1.0 + ((i & 127) + 1) / 128.0);
+        RSQ_T[i] = (float)(1.0 / sqrt(sqrt(lo * hi)));
+        RCP_T[i] = (float)(1.0 / sqrt((1.0 + i / 256.0) * (1.0 + (i + 1) / 256.0)));
+    }
+    for (int j = 0; j < 8; j++) EXP_T8[j] = (float)exp2(j / 8.0);
+    /* unbiased knots: f(x) - f''(x) h^2 / 12 (zero mean error in each segment) */
+    double (*f)(double) = GEMMA ? gelu_d : silu_d;
+    ACT_LO = GEMMA ? -8.0f : -16.0f;
+    ACT_HI = -ACT_LO;
+    ACT_SCALE = ACT_N / (ACT_HI - ACT_LO);
+    double h = (double)(ACT_HI - ACT_LO) / ACT_N, d = 1e-3;
+    for (int k = 0; k <= ACT_N; k++) {
+        double x = ACT_LO + k * h, v = f(x);
+        v -= (f(x + d) - 2 * v + f(x - d)) / (d * d) * h * h / 12.0;
+        ACT_T[k] = (float)v;
+    }
+    for (int k = 0; k < ACT_N; k++) ACT_S[k] = ACT_T[k + 1] - ACT_T[k];
+}
+
+static inline float rsqrt_tab(float x) {
+    uint32_t b = f2u(x);
+    int e = (int)((b >> 23) & 255) - 127, odd = e & 1, k = (e - odd) / 2;
+    float y = u2f(f2u(RSQ_T[(odd << 7) | ((b >> 16) & 127)]) - ((uint32_t)k << 23));
+    return y * (1.5f - 0.5f * x * y * y);
+}
+static inline float rcp_tab(float x) {
+    uint32_t b = f2u(x);
+    int e = (int)((b >> 23) & 255) - 127;
+    float y = u2f(f2u(RCP_T[(b >> 15) & 255]) - ((uint32_t)e << 23));
+    return y * (2.0f - x * y);
+}
+static inline float exp_tab(float x) {
+    x = x < -87.0f ? -87.0f : (x > 88.0f ? 88.0f : x);
+    float t = x * 1.44269504f, n = floorf(t), fr = t - n;
+    int j = (int)(fr * 8.0f);
+    float r = fr - (float)j * 0.125f;
+    float p = EXP_T8[j] * (((EXP2_T8P3[3] * r + EXP2_T8P3[2]) * r + EXP2_T8P3[1]) * r + EXP2_T8P3[0]);
+    return p * u2f((uint32_t)((int32_t)n + 127) << 23);
+}
+static inline float act_tab(float x) {
+    if (x <= ACT_LO) return 0.0f;
+    if (x >= ACT_HI) return x;
+    float u = (x - ACT_LO) * ACT_SCALE;
+    int k = (int)u;
+    if (k >= ACT_N) k = ACT_N - 1;
+    return ACT_T[k] + (u - (float)k) * ACT_S[k];
+}
+static void sincos_poly(float x, float *s, float *c) {
+    float q = nearbyintf(x * 0.636619772367581343f);
+    float r = x - q * 1.5703125f;
+    r -= q * 4.837512969970703125e-4f;
+    r -= q * 7.54978995489188216e-8f;
+    float r2 = r * r;
+    float sp = r * (1.0f + r2 * (-1.0f / 6.0f + r2 * (1.0f / 120.0f + r2 * (-1.0f / 5040.0f))));
+    float cp = 1.0f + r2 * (-0.5f + r2 * (1.0f / 24.0f + r2 * (-1.0f / 720.0f + r2 * (1.0f / 40320.0f))));
+    int qi = (int)q & 3;
+    float ss = (qi & 1) ? cp : sp, cc = (qi & 1) ? sp : cp;
+    if (qi == 1 || qi == 2) cc = -cc;
+    if (qi >= 2) ss = -ss;
+    *s = ss; *c = cc;
+}
+
+/* ---------- kernels ---------- */
+static void rmsnorm(float *o, const float *x, const float *w, int n) {
+    float ss = 0;
+    for (int i = 0; i < n; i++) ss += x[i] * x[i];
+    float r = rsqrt_tab(ss / n + 1e-6f);
+    for (int i = 0; i < n; i++) o[i] = (x[i] * r) * w[i];
+}
+
+/* Block-32 int8 activation: q = round(x / d), d = amax / 127 at fp16 precision. */
+static void quant_act(const float *x, int n, int8_t *q, float *d) {
+    for (int b = 0; b < n / 32; b++) {
+        const float *xb = x + b * 32;
+        float amax = 0;
+        for (int i = 0; i < 32; i++) amax = fmaxf(amax, fabsf(xb[i]));
+        float db = amax / 127.0f, id = db > 0 ? 1.0f / db : 0.0f;
+        d[b] = to_half_prec(db);
+        for (int i = 0; i < 32; i++) q[b * 32 + i] = (int8_t)lrintf(xb[i] * id);
+    }
+}
+
+/* y[r] = sum over blocks of dw * dx * (int32 dot of 32 int8 pairs), rows [r0, r1). */
+static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t *xq, const float *xd) {
+    int nb = W->cols / 32;
+#pragma omp parallel for schedule(static) if (r1 - r0 >= 256)
+    for (int r = r0; r < r1; r++) {
+        const uint8_t *row = W->p + (size_t)r * nb * 34;
+        float acc = 0;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t *blk = row + b * 34;
+            uint16_t hs;
+            memcpy(&hs, blk, 2);
+            const int8_t *q = (const int8_t *)(blk + 2), *xb = xq + b * 32;
+            int32_t s = 0;
+            for (int i = 0; i < 32; i++) s += (int32_t)q[i] * xb[i];
+            acc += H2F[hs] * xd[b] * (float)s;
+        }
+        y[r - r0] = acc;
+    }
+}
+static void matvec(float *y, const qmat_t *W, const int8_t *xq, const float *xd) { matvec_rows(y, W, 0, W->rows, xq, xd); }
+
+/* ---------- state ---------- */
+static int CTX = 1024;
+static float *X, *Hb, *Q, *K, *Vv, *ATT, *O, *G, *U, *SC, *Kc, *Vc, *LOG, *CS;
+static int8_t *XQ;
+static float *XD;
+
+static void state_alloc(void) {
+    int m = FF > QD ? FF : QD;
+    X = malloc(4 * D); Hb = malloc(4 * D); O = malloc(4 * D);
+    Q = malloc(4 * QD); ATT = malloc(4 * QD); K = malloc(4 * KVD); Vv = malloc(4 * KVD);
+    G = malloc(4 * FF); U = malloc(4 * FF); SC = malloc(4 * CTX);
+    XQ = malloc(m); XD = malloc(4 * (m / 32));
+    Kc = malloc((size_t)NL * CTX * KVD * 4); Vc = malloc((size_t)NL * CTX * KVD * 4);
+    LOG = malloc((size_t)4 * V); CS = malloc((size_t)4 * NCLU);
+}
+
+static void rope(float *v, int pos, float base) {
+    int h = HD / 2;
+    for (int i = 0; i < h; i++) {
+        float inv = 1.0f / powf(base, (float)(2 * i) / (float)HD);
+        float s, c;
+        sincos_poly((float)pos * inv, &s, &c);
+        float a = v[i], b = v[i + h];
+        v[i] = a * c - b * s;
+        v[i + h] = b * c + a * s;
+    }
+}
+
+static float g_cull;   /* share of the vocabulary to score; 0 = all */
+
+/* One token at position pos. Returns the greedy next token. */
+static int step(int tok, int pos) {
+    /* embedding row (vocabulary-sorted file) */
+    {
+        const uint8_t *row = EMB.p + (size_t)POS_OF[tok] * (D / 32) * 34;
+        float sc = GEMMA ? sqrtf((float)D) : 1.0f;
+        for (int b = 0; b < D / 32; b++) {
+            uint16_t hs;
+            memcpy(&hs, row + b * 34, 2);
+            const int8_t *q = (const int8_t *)(row + b * 34 + 2);
+            for (int i = 0; i < 32; i++) X[b * 32 + i] = (float)q[i] * H2F[hs] * sc;
+        }
+    }
+    for (int l = 0; l < NL; l++) {
+        layer_t *y = &L[l];
+        int glob = !GEMMA || l % 6 == 5;
+        rmsnorm(Hb, X, y->ln_in, D);
+        quant_act(Hb, D, XQ, XD);
+        matvec(Q, &y->wq, XQ, XD); matvec(K, &y->wk, XQ, XD); matvec(Vv, &y->wv, XQ, XD);
+        for (int h = 0; h < NH; h++) rmsnorm(Q + h * HD, Q + h * HD, y->qn, HD);
+        for (int h = 0; h < NKV; h++) rmsnorm(K + h * HD, K + h * HD, y->kn, HD);
+        float base = glob ? ROPE_G : ROPE_L;
+        for (int h = 0; h < NH; h++) rope(Q + h * HD, pos, base);
+        for (int h = 0; h < NKV; h++) rope(K + h * HD, pos, base);
+        float *kc = Kc + (size_t)l * CTX * KVD, *vc = Vc + (size_t)l * CTX * KVD;
+        memcpy(kc + (size_t)pos * KVD, K, 4 * KVD);
+        memcpy(vc + (size_t)pos * KVD, Vv, 4 * KVD);
+        int lo = (!glob && WINDOW && pos - WINDOW + 1 > 0) ? pos - WINDOW + 1 : 0, n = pos - lo + 1;
+        for (int h = 0; h < NH; h++) {
+            const float *q = Q + h * HD;
+            int kvh = h / (NH / NKV);
+            float m = -INFINITY;
+            for (int j = 0; j < n; j++) {
+                const float *kr = kc + (size_t)(lo + j) * KVD + kvh * HD;
+                float s = 0;
+                for (int i = 0; i < HD; i++) s += q[i] * kr[i];
+                SC[j] = s * ASCALE;
+                if (SC[j] > m) m = SC[j];
+            }
+            float sum = 0;
+            for (int j = 0; j < n; j++) { SC[j] = exp_tab(SC[j] - m); sum += SC[j]; }
+            float inv = rcp_tab(sum);
+            float *out = ATT + h * HD;
+            for (int i = 0; i < HD; i++) out[i] = 0;
+            for (int j = 0; j < n; j++) {
+                const float *vr = vc + (size_t)(lo + j) * KVD + kvh * HD;
+                float p = SC[j] * inv;
+                for (int i = 0; i < HD; i++) out[i] += p * vr[i];
+            }
+        }
+        quant_act(ATT, QD, XQ, XD);
+        matvec(O, &y->wo, XQ, XD);
+        if (GEMMA) rmsnorm(O, O, y->ln_pa, D);
+        for (int i = 0; i < D; i++) X[i] += O[i];
+        rmsnorm(Hb, X, GEMMA ? y->ln_pf : y->ln_pa, D);
+        quant_act(Hb, D, XQ, XD);
+        matvec(G, &y->wg, XQ, XD); matvec(U, &y->wu, XQ, XD);
+        for (int i = 0; i < FF; i++) G[i] = act_tab(G[i]) * U[i];
+        quant_act(G, FF, XQ, XD);
+        matvec(O, &y->wd, XQ, XD);
+        if (GEMMA) rmsnorm(O, O, y->ln_ff, D);
+        for (int i = 0; i < D; i++) X[i] += O[i];
+    }
+    rmsnorm(Hb, X, LN_FINAL, D);
+    quant_act(Hb, D, XQ, XD);
+    /* LM head over the vocabulary-sorted rows; greedy needs the argmax only */
+    int best = 0;
+    float bv = -INFINITY;
+    if (g_cull <= 0) {
+        matvec(LOG, &LMH, XQ, XD);
+        for (int i = 0; i < V; i++) if (LOG[i] > bv) { bv = LOG[i]; best = i; }
+    } else {
+        int want = (int)(g_cull * V), got = 0;
+        for (int c = 0; c < NCLU; c++) {
+            float s = 0;
+            const float *ce = CENT + (size_t)c * D;
+            for (int i = 0; i < D; i++) s += ce[i] * Hb[i];
+            CS[c] = s;
+        }
+        while (got < want) {
+            int c = 0;
+            for (int k = 1; k < NCLU; k++) if (CS[k] > CS[c]) c = k;
+            CS[c] = -INFINITY;
+            int r0 = CSTART[c], r1 = CSTART[c + 1];
+            if (r1 > r0) {
+                matvec_rows(LOG, &LMH, r0, r1, XQ, XD);
+                for (int i = 0; i < r1 - r0; i++) if (LOG[i] > bv) { bv = LOG[i]; best = r0 + i; }
+            }
+            got += r1 - r0;
+        }
+    }
+    return TOK_OF[best];
+}
+
+static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
+
+static int read_line(FILE *f, int *ids, int max) {
+    int n = 0, c, in = 0;
+    long v = 0;
+    while ((c = fgetc(f)) != EOF) {
+        if (c >= '0' && c <= '9') { v = v * 10 + (c - '0'); in = 1; continue; }
+        if (in && n < max) ids[n++] = (int)v;
+        v = 0; in = 0;
+        if (c == '\n' && n > 0) return n;
+    }
+    if (in && n < max) ids[n++] = (int)v;
+    return n;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) { fprintf(stderr, "usage: q3pi MODEL.q3pi [--prompts FILE] [--n N] [--cull F] [--ctx N] [--out FILE]\n"); return 2; }
+    const char *prompts = "data/prompts.ids", *outp = NULL;
+    int ngen = 64;
+    for (int i = 2; i < argc; i++) {
+        if (!strcmp(argv[i], "--prompts") && i + 1 < argc) prompts = argv[++i];
+        else if (!strcmp(argv[i], "--n") && i + 1 < argc) ngen = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--cull") && i + 1 < argc) g_cull = (float)atof(argv[++i]);
+        else if (!strcmp(argv[i], "--ctx") && i + 1 < argc) CTX = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--out") && i + 1 < argc) outp = argv[++i];
+        else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
+    }
+    double t0 = now();
+    h2f_init();
+    load(argv[1]);
+    math_init();
+    state_alloc();
+    fprintf(stderr, "loaded %s: %s D=%d layers=%d V=%d in %.2f s\n", argv[1], GEMMA ? "gemma3" : "qwen3", D, NL, V, now() - t0);
+    FILE *pf = fopen(prompts, "r");
+    if (!pf) { perror(prompts); return 1; }
+    FILE *of = outp ? fopen(outp, "w") : stdout;
+    static int ids[4096];
+    int n, np = 0;
+    double tp = 0, td = 0;
+    long npre = 0, ndec = 0;
+    while ((n = read_line(pf, ids, 4096 - ngen)) > 0) {
+        double a = now();
+        int nx = 0;
+        for (int i = 0; i < n; i++) nx = step(ids[i], i);   /* prompt, one token at a time */
+        double b = now();
+        tp += b - a; npre += n;
+        int pos = n;
+        for (int g = 0; g < ngen; g++) {
+            fprintf(of, "%d ", nx);
+            if (nx == STOP0 || nx == STOP1 || g == ngen - 1) break;
+            nx = step(nx, pos++);
+            ndec++;
+        }
+        td += now() - b;
+        fprintf(of, "\n");
+        fflush(of);
+        np++;
+    }
+    fprintf(stderr, "prompts %d: prompt %.1f tok/s, decode %.2f tok/s (%.1f ms/token), cull %.2f\n",
+            np, npre / tp, ndec / td, 1000.0 * td / (ndec ? ndec : 1), g_cull);
+    return 0;
+}

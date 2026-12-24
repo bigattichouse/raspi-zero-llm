@@ -176,6 +176,36 @@ static void fake_quant(float *w, size_t n, int fmt) {
     }
 }
 
+/* Per-tensor weight format (E15, Nanite-style precision): Q3_WQ4 is a comma list
+ * of selectors whose matrices use q4_0 while the others use the wq level.
+ * Selectors: "L<n>" (all matrices of layer n), "T<type>" (one matrix type in all
+ * layers: q k v o gate up down), "L<n>.<type>", "embed" (embedding and tied LM head). */
+static const char *const WTYPES[] = {"q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"};
+static const char *const WSHORT[] = {"q", "k", "v", "o", "gate", "up", "down"};
+static int wq_for(const char *name) {
+    const char *sel = getenv("Q3_WQ4");
+    if (!sel || !*sel) return Q3.lv[F_WQ];
+    int layer = -1, type = -1;
+    const char *p = strstr(name, "layers.");
+    if (p) layer = atoi(p + 7);
+    for (int i = 0; i < 7; i++) if (strstr(name, WTYPES[i])) type = i;
+    int is_embed = strstr(name, "embed_tokens") || strstr(name, "lm_head");
+    char buf[512];
+    snprintf(buf, sizeof buf, "%s", sel);
+    for (char *tk = strtok(buf, ","); tk; tk = strtok(NULL, ",")) {
+        if (!strcmp(tk, "embed") && is_embed) return WQ_Q4_0;
+        if (tk[0] == 'T' && type >= 0 && !strcmp(tk + 1, WSHORT[type])) return WQ_Q4_0;
+        if (tk[0] == 'L' && layer >= 0) {
+            char *dot = strchr(tk, '.');
+            if (atoi(tk + 1) != layer) continue;
+            if (!dot) return WQ_Q4_0;
+            if (type >= 0 && !strcmp(dot + 1, WSHORT[type])) return WQ_Q4_0;
+        }
+    }
+    return Q3.lv[F_WQ];
+}
+static double g_wbits, g_wcount;   /* storage bits of the matrices, for the report */
+
 static float *load_f32(const char *name, size_t n, int plus_one) {
     const uint16_t *src = st_find(name, n);
     float *dst = aligned_alloc(64, ((n * 4 + 63) / 64) * 64);
@@ -184,7 +214,13 @@ static float *load_f32(const char *name, size_t n, int plus_one) {
         dst[i] = plus_one ? 1.0f + f : f;
     }
     /* Quantize the matrices only. Norm vectors stay fp32, as in ggml. */
-    if (Q3.lv[F_WQ] != WQ_F32 && n >= (size_t)D * HD) fake_quant(dst, n, Q3.lv[F_WQ]);
+    if (n >= (size_t)D * HD) {
+        int fmt = wq_for(name);
+        if (fmt != WQ_F32) fake_quant(dst, n, fmt);
+        /* ggml storage: q8_0 34 bytes and q4_0 18 bytes for each 32 weights; f32 32 bits */
+        g_wbits += (double)n * (fmt == WQ_Q8_0 ? 8.5 : fmt == WQ_Q4_0 ? 4.5 : 32.0);
+        g_wcount += (double)n;
+    }
     return dst;
 }
 
@@ -957,6 +993,7 @@ static void print_json(const metrics_t *m, int T, int threads) {
         for (int c = 0; c < NTC; c++) printf("\"ns_dec_%s\":%.1f,", TC_NAMES[c], m->ns_decode[c]);
         printf("\"ns_dec_total\":%.1f,", m->ns_decode_total);
     }
+    printf("\"weight_bits\":%.4f,", g_wcount ? g_wbits / g_wcount : 0);
     printf("\"wall_s\":%.2f}\n", m->wall_s);
 }
 

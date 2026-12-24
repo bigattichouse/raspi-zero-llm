@@ -4,6 +4,8 @@
 /q3lm_next
 /q3bench
 /q3gpu
+/pi/q3pi
+/pi/*.q3pi
 
 # Large generated reference files (rebuild with: ./q3lm --make-ref --threads 16)
 data/*.lp32

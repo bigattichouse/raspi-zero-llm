@@ -232,3 +232,14 @@ Factor lmcull (off, b05, b10, b20, b30): score the clusters with the best centro
 - Gemma 3 270M, 1 thread: decode 52.0 ms/token (full) -> 30.2 (b30, 1.72x) and 26.9 (b20, 1.93x). Quality b30: captured 99.63 %, reverse KL 9.3e-3, top-1 99.78 %, 3/5 generations; b20: 99.28 %, 1.4e-2, 99.61 %, 1/5.
 - Failed predictions: exact cluster bounds scored 98.5 % of the vocabulary (radius 0.87 of the mean row norm in 640 dimensions); low-rank coarse screening ranked badly (flat spectrum); centroid and Gaussian tail estimates were worse than truncation (bias).
 - Conclusion: a speed/quality dial between Q8_0 and Q4_0, not close enough for unchanged greedy output. See docs/vocab_culling.md.
+
+## 16. Per-part precision and the potato engine (E15, E16, 2026-12-24)
+
+E15 (factor Q3_WQ4: q4_0 for selected parts, q8_0 for the rest; Gemma 3 270M):
+- Every single part at q4_0 adds KL >= 1.4e-2 (Q8_0 alone: 2.7e-3). Embedding/LM head: 0.145 for 2.5 bits saved (cheapest per bit). v_proj: 0.20 for 0.04 bits (most sensitive). Layers 3-13 are most sensitive, 14-16 least.
+- Conclusion: at 270M, q4_0 has no cheap parts; Q8_0 everywhere is the practical floor. Data: experiments/e15/scan_gemma.txt.
+
+E16 (pi/q3pi.c, tools/make_q3pi.py): a portable C99 decode engine with Q8_0 weights (mmap), W8A8, the portable table levels, and optional LM-head culling (vocabulary stored in cluster order, no second copy).
+- Gemma 3 270M file: 289.7 MB. x86, 1 thread: 35.2 tok/s decode.
+- Quality: generations equal to the exact model on 2-3 of 5 prompts; same class as q3lm with the same configuration (KL 6.9e-3).
+- Raspberry Pi 3 Model B prediction (pre-registered): 2-4 tok/s full LM head, 3-6 tok/s with cull 0.3.
