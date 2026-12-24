@@ -22,7 +22,28 @@ Decode the output ids with `tools/decode.py` on a machine with the tokenizer.
 
 | Machine | Threads | Decode | Notes |
 | --- | --- | --- | --- |
-| i7-10700 (x86, AVX2 auto-vectorized) | 1 | 35.2 tok/s (28.4 ms/token) | full LM head |
-| Raspberry Pi 3 Model B | 4 | pending | prediction: 2–4 tok/s full, 3–6 tok/s with --cull 0.3 |
+| i7-10700 (x86, AVX2 auto-vectorized), Gemma 3 270M (290 MB) | 1 | 35.2 tok/s | full LM head |
+| i7-10700, Qwen3-0.6B (639 MB) | 1 | 15.2 tok/s | full LM head |
+| i7-10700, Qwen3-1.7B (1,838 MB) | 1 | 5.7 tok/s | full LM head |
+| Raspberry Pi Zero v1.1 (ARMv6, 1 core, 512 MB), Gemma 3 270M | 1 | pending | prediction: 0.5–2 tok/s; about 1.5x with --cull 0.3 |
+| Raspberry Pi 3 Model B (4x A53, 1 GB), Gemma 3 270M | 4 | pending | prediction: 2–4 tok/s; 3–6 tok/s with --cull 0.3 |
+| Raspberry Pi 400 (4x A72, 4 GB), Qwen3-1.7B | 4 | pending | prediction: 1.5–2.5 tok/s |
 
-Quality on x86 (5 chat prompts, 64 tokens): word-for-word the same as the exact fp32 model on 2 to 3 of 5 prompts; the same class as the q3lm engine in the same configuration (KL 6.9e-3, top-1 96.4 %).
+Quality on x86 (5 chat prompts, up to 64 tokens), word for word against the exact fp32 model:
+
+| Model | Identical answers | First difference in the others |
+| --- | --- | --- |
+| Gemma 3 270M | 2 to 3 of 5 | tokens 5, 11, 26 |
+| Qwen3-0.6B | 4 of 5 | token 53 |
+| Qwen3-1.7B | 4 of 5 | token 27 |
+
+Gemma is in the same class as the q3lm engine in the same configuration (KL 6.9e-3, top-1 96.4 %); the larger models tolerate W8A8 better.
+
+## Raspberry Pi Zero over USB
+
+The Zero's micro-USB port marked "USB" (not "PWR") is OTG, so one cable gives power and a network link:
+
+1. Flash Raspberry Pi OS Lite (32-bit) with Raspberry Pi Imager; in its settings set a hostname, a user and password, and enable SSH.
+2. On the card's boot partition, add `dtoverlay=dwc2` at the end of `config.txt`, and add ` modules-load=dwc2,g_ether` after `rootwait` in `cmdline.txt` (one line).
+3. Plug the "USB" port into the PC. A new network interface appears; the Zero answers at `<hostname>.local`.
+4. The Zero v1.1 has no Wi-Fi, so build a static ARMv6 binary on the PC (`zig cc -target arm-linux-musleabihf -mcpu=arm1176jzf_s -O3 -static`) and copy it with the model file.

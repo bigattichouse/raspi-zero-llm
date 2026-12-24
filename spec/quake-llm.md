@@ -242,4 +242,5 @@ E15 (factor Q3_WQ4: q4_0 for selected parts, q8_0 for the rest; Gemma 3 270M):
 E16 (pi/q3pi.c, tools/make_q3pi.py): a portable C99 decode engine with Q8_0 weights (mmap), W8A8, the portable table levels, and optional LM-head culling (vocabulary stored in cluster order, no second copy).
 - Gemma 3 270M file: 289.7 MB. x86, 1 thread: 35.2 tok/s decode.
 - Quality: generations equal to the exact model on 2-3 of 5 prompts; same class as q3lm with the same configuration (KL 6.9e-3).
-- Raspberry Pi 3 Model B prediction (pre-registered): 2-4 tok/s full LM head, 3-6 tok/s with cull 0.3.
+- Qwen3-0.6B (639 MB): 15.2 tok/s on 1 x86 core, 4/5 answers identical to exact. Qwen3-1.7B (1,838 MB): 5.7 tok/s, 4/5 identical.
+- Pre-registered predictions: Pi Zero v1.1 (Gemma 270M) 0.5-2 tok/s, ~1.5x with cull 0.3; Pi 3 Model B (Gemma 270M) 2-4 tok/s full, 3-6 with cull 0.3; Pi 400 (Qwen3-1.7B) 1.5-2.5 tok/s.
