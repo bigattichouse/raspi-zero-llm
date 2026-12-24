@@ -1,0 +1,17 @@
+mcu,method,ilm_k,cycles_n32,cycles_n64,cycles_per_mac
+attiny85,ref,2,5052,9661,144.0
+attiny85,shadd,2,12535,26354,431.8
+attiny85,qsq,2,1724,3388,52.0
+attiny85,logtab,2,4636,9327,146.5
+attiny85,ilm,0,6477,13117,207.5
+attiny85,ilm,1,9875,20582,334.5
+attiny85,ilm,2,11075,23332,383.0
+attiny85,ilm,3,11466,24067,393.7
+atmega328p,ref,2,756,1460,22.0
+atmega328p,shadd,2,4049,8292,132.5
+atmega328p,qsq,2,1725,3389,52.0
+atmega328p,logtab,2,4637,9328,146.5
+atmega328p,ilm,0,6478,13118,207.5
+atmega328p,ilm,1,9876,20583,334.5
+atmega328p,ilm,2,11076,23333,383.0
+atmega328p,ilm,3,11467,24068,393.7

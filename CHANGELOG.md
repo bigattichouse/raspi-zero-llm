@@ -38,6 +38,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Qwen3-1.7B E2 results and `tools/compare_models.py`: within one family, KL per approximation does not change with size (0.6B to 1.7B); top-1 agreement rises.
 - `potato/`: integer multiply methods for CPUs with no multiplier (shift-and-add, quarter-square table, log/antilog tables, integer ILM), exhaustive int8 test, AVR build (`tools/potato_tables.py`).
 
+- `potato/measure.sh`, `potato/run_all.sh`: cycles per int8 MAC on ATtiny85 (no multiplier) and ATmega328P in simavr. Quarter-square table: 52 cycles, exact, 2.8x faster than libgcc (144); the log-domain methods are slower than libgcc in software. `docs/potato.md`.
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.

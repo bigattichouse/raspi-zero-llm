@@ -206,3 +206,12 @@ Question: do larger models tolerate the approximations (and weight quantization)
 - The free bundle (hw1 rsqrt, hw1 rcp, poly3 exp, silu sigexp, poly_hi trig): KL 4.8e-9, top-1 100 %, 5/5 generations on Qwen3-1.7B.
 - Table: `experiments/scaling_table.csv` (`tools/compare_models.py`).
 - Models: gemma-3-270m-it, Qwen3-0.6B, Qwen3-1.7B (done). Qwen3.5 hybrids: not started. Qwen3.5 hybrids (linear attention) need more engine work.
+
+## 13. Potato multiply (E11, 2026-12-24)
+
+Cycles for one int8 x int8 -> int32 MAC, simavr, Timer1 at clk/1, (N=64 - N=32)/32.
+The ATtiny85 build (no MUL) runs on the atmega328p core with data and stack moved to 0x100 / 0x8ff.
+- ATtiny85: libgcc 144, quarter-square table 52 (exact), log tables 146.5, ILM k=0..3 207.5 to 393.7, shift-add 431.8.
+- ATmega328P: MULS 22; the other methods are the same as on the ATtiny85 (no MUL in them), shift-add 132.5.
+- Conclusion: without a multiplier, an exact identity with a table wins. The log-domain methods need variable shifts (a loop on AVR) and lose in software; they are hardware methods.
+- Open: W8A8 (int8 activations) quality in the engine, which the quarter-square method needs.

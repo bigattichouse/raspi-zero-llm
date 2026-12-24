@@ -29,6 +29,20 @@
 
 #include "potato_tables.h"   /* QSQ[513], LOG2_88[256], EXP2F[256], CLZ8[256]: tools/potato_tables.py */
 
+/* ---------- 0: reference ---------- */
+/* With a hardware multiplier (ATmega): one MULS (2 cycles), written in asm so
+ * the compiler cannot widen it to a 16x16->32 library call. Without one
+ * (ATtiny class): the C multiply, which calls libgcc's software routine. */
+static inline int16_t mul_ref(int8_t a, int8_t b) {
+#if defined(__AVR_HAVE_MUL__)
+    int16_t r;
+    __asm__("muls %1, %2\n\tmovw %0, r0\n\tclr r1" : "=r"(r) : "d"(a), "d"(b) : "r0", "r1");
+    return r;
+#else
+    return (int16_t)((int16_t)a * (int16_t)b);
+#endif
+}
+
 /* ---------- 1: shift and add (exact) ---------- */
 static inline int16_t mul_shadd(int8_t a, int8_t b) {
     uint8_t ua = a < 0 ? (uint8_t)-a : (uint8_t)a, ub = b < 0 ? (uint8_t)-b : (uint8_t)b;
@@ -89,13 +103,15 @@ static inline int16_t mul_ilm(int8_t a, int8_t b) {
 }
 
 /* ---------- dot products ---------- */
+/* The product is kept in int16 before the int32 add, so that the compiler
+ * uses an 8x8 multiply (MULS on an ATmega), not a widening 16x16->32 call. */
 #define DOT_FN(name, MUL)                                                    \
     static int32_t name(const int8_t *x, const int8_t *w, uint16_t n) {      \
         int32_t acc = 0;                                                     \
-        for (uint16_t i = 0; i < n; i++) acc += MUL;                         \
+        for (uint16_t i = 0; i < n; i++) { int16_t p_ = MUL; acc += p_; }    \
         return acc;                                                          \
     }
-DOT_FN(dot_ref, (int16_t)x[i] * (int16_t)w[i])
+DOT_FN(dot_ref, mul_ref(x[i], w[i]))
 DOT_FN(dot_shadd, mul_shadd(x[i], w[i]))
 DOT_FN(dot_qsq, mul_qsq(x[i], w[i]))
 DOT_FN(dot_logtab, mul_logtab(x[i], w[i]))
