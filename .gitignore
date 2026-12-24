@@ -1,0 +1,14 @@
+# Build outputs
+/q3lm
+/q3lm_prev
+/q3lm_next
+/q3bench
+
+# Large generated reference files (rebuild with: ./q3lm --make-ref --threads 16)
+data/*.lp32
+data/*.f32
+data/capture/
+
+# Python
+.venv/
+__pycache__/

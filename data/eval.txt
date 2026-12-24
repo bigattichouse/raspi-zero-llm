@@ -1,0 +1,78 @@
+The lighthouse at the end of the northern breakwater was built in 1887, when the harbor still served the fishing fleet and the coal barges that came down the river from the mines. The keeper's log from that first winter survives in the town library. It records the weather each morning, the number of hours the lamp burned, and the quantity of oil used, written in a careful hand that becomes less careful as the storms of January arrive. On the night of the fourteenth, the keeper wrote that the waves broke over the gallery rail, forty feet above the water, and that the glass of the lantern room was coated with salt so thick that he had to climb out twice to scrape it clean. He did not record whether he was afraid. The next entry, two days later, notes only that the supply boat could not reach the light and that he had rationed the oil to keep the lamp burning through the dark hours.
+
+By the 1920s the coal trade had moved to the railway, and the fleet had shrunk to a dozen boats. The town council debated whether the light was still needed. An engineer from the coastal authority visited in the spring of 1924 and wrote a short report. He found the masonry sound, the iron stairs corroded but serviceable, and the lens in excellent condition. He recommended that the light be converted to an automatic acetylene system, which would need a visit only once a month. The keeper's position was eliminated the following year. The last keeper, a man named Harlan Moss, stayed in the town and opened a repair shop for marine engines. His daughter later said that he walked out to the end of the breakwater every evening for the rest of his life to watch the light come on by itself.
+
+Today the light is electric, powered by a small solar array and a bank of batteries in the base of the tower. It flashes white every ten seconds and can be seen for fourteen nautical miles in clear weather. The historical society opens the tower to visitors on summer weekends. Children who climb the one hundred and twelve steps receive a paper certificate, and many of them ask the same question: how did anyone live out here alone?
+
+There is a simple answer and a complicated one. The simple answer is that the keepers were rarely alone for long. Supply boats came weekly in good weather, fishermen stopped to trade news, and the keeper's family often lived in the cottage at the base of the tower. The complicated answer is that the work itself gave shape to the days. The lamp had to be lit at sunset and extinguished at sunrise. The wick had to be trimmed, the lens polished, the brass cleaned, the log written. A person with that many small duties does not have much time to feel isolated, though the long winter nights must have tested even the most patient keeper.
+
+Many numerical methods follow the same pattern as the keeper's routine: a cheap first guess, followed by small corrections that bring the answer closer to the truth. Newton's method is the classic example. To find the square root of a number, start with any positive guess, then replace the guess by the average of the guess and the number divided by the guess. Each step roughly doubles the number of correct digits. The method is old, but it remains one of the most useful ideas in scientific computing.
+
+The following Python function computes the square root of a positive number with this method. It stops when the change between two steps is smaller than a tolerance.
+
+def newton_sqrt(a, tolerance=1e-12, max_steps=50):
+    """Return the square root of a positive number a."""
+    if a < 0:
+        raise ValueError("a must not be negative")
+    if a == 0:
+        return 0.0
+    guess = a if a >= 1 else 1.0
+    for step in range(max_steps):
+        new_guess = 0.5 * (guess + a / guess)
+        if abs(new_guess - guess) < tolerance * new_guess:
+            return new_guess
+        guess = new_guess
+    return guess
+
+for value in [2.0, 10.0, 0.25, 1e6]:
+    root = newton_sqrt(value)
+    print(f"sqrt({value}) = {root:.12f}, check = {root * root:.12f}")
+
+A similar loop in C uses a reciprocal instead of a division, because on many processors a multiplication is much cheaper than a division:
+
+static float reciprocal(float x, float guess, int steps)
+{
+    for (int i = 0; i < steps; i++) {
+        guess = guess * (2.0f - x * guess);
+    }
+    return guess;
+}
+
+int main(void)
+{
+    float x = 3.0f;
+    float r = reciprocal(x, 0.3f, 4);
+    printf("1/%f is about %f\n", x, r);
+    return 0;
+}
+
+The quality of the result depends on the first guess. If the guess is too far from the answer, the iteration can diverge instead of converging. For the reciprocal, the guess must lie between zero and two divided by x. Inside that range, the error after each step is the square of the error before it, which is why only a few steps are necessary.
+
+<start_of_turn>user
+I am planning a vegetable garden for the first time. The space is about four meters by six meters and gets sun for most of the day. What should I plant, and how should I arrange it?<end_of_turn>
+<start_of_turn>model
+That is a good size for a first garden, and full sun gives you a lot of options. Here is a simple plan.
+
+**1. Choose easy, productive crops.** For a first season, pick vegetables that grow reliably and that you like to eat:
+- Tomatoes (two or three plants are plenty for a family)
+- Zucchini or summer squash (one or two plants)
+- Bush beans
+- Lettuce and other salad greens
+- Radishes and carrots
+- Herbs such as basil and parsley
+
+**2. Put tall plants on the north side.** Tomatoes on stakes or cages and climbing beans on a trellis can shade shorter crops. If you place them along the north edge of the bed, everything else still gets full sun.
+
+**3. Divide the space into beds with paths.** Three beds of about one meter by five meters, with paths of fifty centimeters between them, let you reach the middle of each bed without stepping on the soil. Soil that is not compacted drains better and holds more air for the roots.
+
+**4. Plant in succession.** Sow a short row of lettuce and radishes every two weeks instead of all at once. This gives you a steady harvest instead of a large amount that you cannot eat before it spoils.
+
+**5. Prepare the soil first.** Mix five to ten centimeters of compost into the top layer before you plant. Water deeply once or twice a week rather than a little every day, so that the roots grow down into the soil.
+
+If you tell me your region or your average last frost date, I can suggest when to start each crop.<end_of_turn>
+<start_of_turn>user
+Thank you. We usually have the last frost in early May. When should I start the tomatoes?<end_of_turn>
+<start_of_turn>model
+With a last frost in early May, start tomato seeds indoors in the second half of March, about six to eight weeks before you plant them outside. Keep the seedlings in a bright window or under a grow light, and move them outside for a few hours each day during the week before planting so that they can adjust to the sun and wind. Plant them in the garden in the middle of May, when the night temperatures stay above ten degrees.<end_of_turn>
+
+The history of measurement is full of compromises between precision and cost. A surveyor in the nineteenth century could measure a baseline to within a few millimeters over several kilometers, but only with weeks of work, steel tapes corrected for temperature, and careful leveling at every step. For most maps, a much faster method was good enough. The art was in knowing which errors mattered for the purpose at hand and which ones could be ignored. A road map does not need the accuracy of a property boundary, and a property boundary does not need the accuracy of the baseline for a national survey. The same question appears in every field that uses numbers: how close is close enough, and what does it cost to be closer?

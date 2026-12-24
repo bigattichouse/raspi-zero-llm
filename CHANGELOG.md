@@ -1,0 +1,34 @@
+# Changelog
+
+All notable changes to this project are in this file.
+The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+- Specification `spec/quake-llm.md`: factors, levels, metrics, requirements R1-R9, experiment plan E1-E6.
+- Engine `q3lm`: gemma-3-270m-it forward pass in fp32 from bf16 safetensors, with runtime factor selection from `Q3_`/`ROBUST_`/`MORRIS_`/`SOBOL_`/`TAGUCHI_`/`OFAT_`/`GRID_` variables.
+- Math library `src/q3math.h`: scalar and AVX2 levels for rsqrt, rcp, exp, gelu, and sin/cos.
+- Microbenchmark `q3bench`: error and ns/element for each level, R6 check.
+- `tools/fit_coeffs.py`: near-minimax fit of the 2^f polynomials (Lawson algorithm).
+- `tools/hf_ref.py`: R1 check against HF transformers fp32.
+- `experiments/bake.py`: runs robust design CSVs, with a result cache.
+
+- Factor `wq` (weight format: f32, q8_0, q4_0) with ggml block quantization at load, for the E8 comparison.
+- E2 (one factor at a time), E3 (Morris screen), and E8 (weight format x math) results in `experiments/`.
+- Held-out eval text `data/heldout.txt` (1103 tokens) to check the perplexity changes of E2.
+- `figures/formulas/*.svg`: one figure for each section of the math, with measured errors (`tools/make_formula_svgs.py`).
+- `docs/math_stages.md`: each stage of the forward pass, with one sentence on what its formula does.
+- Spec section 9: KL is additive over factors; Sobol (E4) is not necessary.
+- Spec section 10 and experiment E7: planned factor `mul` (Mitchell and L-Mul multiply in the dot products) for hardware without an FPU.
+
+### Changed
+- The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
+- The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.
+- The reference uses fp32, not fp16. fp16 resolution at log p = -20 is 0.016, which is too coarse.
+- Decode GEMV runs on one thread (R9). With 16 threads, thread wake-up made decode 15x slower, and the summation order changed with the thread count.
+- Scalar clamps use `minss`/`maxss` and `cvtss2si`. The libm min, max, and lrint functions were library calls, and they made scalar Schraudolph exp slower than libm `expf`.
+
+### Fixed
+- `q3bench` distribution names contained commas, which moved the CSV columns. The names now use `:`.
+- OpenMP workers spun after each parallel region and took CPU time from the OpenBLAS threads. The engine now starts again with `OMP_WAIT_POLICY=PASSIVE`.

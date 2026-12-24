@@ -1,0 +1,10 @@
+run_id,rsqrt,rcp,exp,gelu,trig,simd,wq
+1,exact,exact,exact,exact,exact,scalar,f32
+2,quake1,seed1,poly3,f16tab,poly_hi,scalar,f32
+3,quake0,seed0,schraudolph,pade3,poly_lo,scalar,f32
+4,exact,exact,exact,exact,exact,scalar,q8_0
+5,quake1,seed1,poly3,f16tab,poly_hi,scalar,q8_0
+6,quake0,seed0,schraudolph,pade3,poly_lo,scalar,q8_0
+7,exact,exact,exact,exact,exact,scalar,q4_0
+8,quake1,seed1,poly3,f16tab,poly_hi,scalar,q4_0
+9,quake0,seed0,schraudolph,pade3,poly_lo,scalar,q4_0

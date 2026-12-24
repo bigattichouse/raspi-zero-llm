@@ -1,0 +1,17 @@
+# Quality screen: which approximations change the model output?
+#
+# Each factor is categorical. The levels are in order of increasing error
+# (from q3bench), so the Morris grid moves from exact to crude.
+# simd is fixed at scalar: R6 shows the AVX2 path gives the same values.
+# gelu sigexp is not here, because it couples gelu to the exp factor;
+# the one-factor runs (E2) test it.
+factors:
+  rsqrt: exact, quake2, quake1, quake0
+  rcp:   exact, seed2, seed1, seed0
+  exp:   exact, poly5, poly3, schraudolph
+  gelu:  exact, pade7, f16tab, pade3
+  trig:  exact, poly_hi, poly_lo, poly_lo
+
+grid_levels: 4
+seed: 3
+trajectories: 10

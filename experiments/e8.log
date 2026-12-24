@@ -1,0 +1,9 @@
+[1/9] {'rsqrt': 'exact', 'rcp': 'exact', 'exp': 'exact', 'gelu': 'exact', 'trig': 'exact', 'simd': 'scalar', 'wq': 'f32'} -> kl 0.000e+00 top1 1.0000
+[2/9] {'rsqrt': 'quake1', 'rcp': 'seed1', 'exp': 'poly3', 'gelu': 'f16tab', 'trig': 'poly_hi', 'simd': 'scalar', 'wq': 'f32'} -> kl 8.320e-05 top1 0.9972
+[3/9] {'rsqrt': 'quake0', 'rcp': 'seed0', 'exp': 'schraudolph', 'gelu': 'pade3', 'trig': 'poly_lo', 'simd': 'scalar', 'wq': 'f32'} -> kl 5.837e-02 top1 0.9017
+[4/9] {'rsqrt': 'exact', 'rcp': 'exact', 'exp': 'exact', 'gelu': 'exact', 'trig': 'exact', 'simd': 'scalar', 'wq': 'q8_0'} -> kl 2.711e-03 top1 0.9765
+[5/9] {'rsqrt': 'quake1', 'rcp': 'seed1', 'exp': 'poly3', 'gelu': 'f16tab', 'trig': 'poly_hi', 'simd': 'scalar', 'wq': 'q8_0'} -> kl 2.710e-03 top1 0.9788
+[6/9] {'rsqrt': 'quake0', 'rcp': 'seed0', 'exp': 'schraudolph', 'gelu': 'pade3', 'trig': 'poly_lo', 'simd': 'scalar', 'wq': 'q8_0'} -> kl 6.031e-02 top1 0.8995
+[7/9] {'rsqrt': 'exact', 'rcp': 'exact', 'exp': 'exact', 'gelu': 'exact', 'trig': 'exact', 'simd': 'scalar', 'wq': 'q4_0'} -> kl 7.751e-01 top1 0.6460
+[8/9] {'rsqrt': 'quake1', 'rcp': 'seed1', 'exp': 'poly3', 'gelu': 'f16tab', 'trig': 'poly_hi', 'simd': 'scalar', 'wq': 'q4_0'} -> kl 7.759e-01 top1 0.6471
+[9/9] {'rsqrt': 'quake0', 'rcp': 'seed0', 'exp': 'schraudolph', 'gelu': 'pade3', 'trig': 'poly_lo', 'simd': 'scalar', 'wq': 'q4_0'} -> kl 8.175e-01 top1 0.6348

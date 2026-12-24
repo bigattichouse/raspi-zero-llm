@@ -1,0 +1,787 @@
+/* q3lm.c - gemma-3-270m-it forward pass with selectable math approximations.
+ *
+ * The engine loads the bf16 safetensors, converts the weights to fp32, and
+ * runs the forward pass in fp32. The q3math.h factors select the
+ * implementation of rsqrt, rcp, exp, gelu and sin/cos. See spec/quake-llm.md.
+ *
+ * Modes:
+ *   --make-ref     run the eval text and the chat prompts, and write the reference files.
+ *   (default)      run the eval text, compare with the reference, print metrics.
+ *   --gen          also run greedy generation on the chat prompts and compare.
+ */
+#define _GNU_SOURCE
+#include "q3math.h"
+#include <fcntl.h>
+#include <float.h>
+#include <omp.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#include <x86intrin.h>
+
+/* ---------- OpenBLAS (no header installed) ---------- */
+enum { CblasRowMajor = 101, CblasNoTrans = 111, CblasTrans = 112 };
+void cblas_sgemm(int, int, int, int, int, int, float, const float *, int,
+                 const float *, int, float, float *, int);
+void cblas_sgemv(int, int, int, int, float, const float *, int, const float *, int,
+                 float, float *, int);
+void openblas_set_num_threads(int);
+
+/* ---------- model constants ---------- */
+#define D 640
+#define NL 18
+#define NH 4
+#define HD 256
+#define FF 2048
+#define V 262144
+#define QD (NH * HD)
+#define WINDOW 512
+#define EPS 1e-6f
+#define MAXCTX 4096
+#define MAXTHR 64
+
+static int is_global(int l) { return l % 6 == 5; }
+
+typedef struct {
+    float *ln_in, *ln_pa, *ln_pf, *ln_ff, *qn, *kn;   /* (1 + w) */
+    float *wq, *wk, *wv, *wo, *wg, *wu, *wd;
+} layer_t;
+
+typedef struct {
+    float *embed, *ln_final;
+    layer_t L[NL];
+    float *kc[NL], *vc[NL];                          /* KV cache [MAXCTX x HD] */
+    float inv_freq_local[HD / 2], inv_freq_global[HD / 2];
+} model_t;
+
+static model_t M;
+
+/* ---------- timing ---------- */
+enum { TC_MATMUL, TC_NORM, TC_TRIG, TC_ROPE, TC_ATTN_DOT, TC_SOFTMAX, TC_GELU,
+       TC_OTHER, TC_LMHEAD, NTC };
+static const char *const TC_NAMES[NTC] = {"matmul", "norm", "trig", "rope", "attn_dot",
+                                          "softmax", "gelu", "other", "lmhead"};
+static uint64_t g_cyc[MAXTHR][16];
+static int g_threads = 1;
+
+/* Decode GEMV runs on one thread: thread wake-up costs more than the work,
+ * and a fixed thread count makes the summation order (and so greedy
+ * generation) the same for every --threads value. */
+static void gemv1(int rows, int cols, const float *A, const float *x, float *y) {
+    if (g_threads > 1) openblas_set_num_threads(1);
+    cblas_sgemv(CblasRowMajor, CblasNoTrans, rows, cols, 1.0f, A, cols, x, 1, 0.0f, y, 1);
+    if (g_threads > 1) openblas_set_num_threads(g_threads);
+}
+static double g_tsc_ghz;
+#define TB() uint64_t _t0 = __rdtsc()
+#define TE(c) (g_cyc[omp_get_thread_num()][c] += __rdtsc() - _t0)
+
+static void tc_sum(uint64_t out[NTC]) {
+    for (int c = 0; c < NTC; c++) {
+        out[c] = 0;
+        for (int t = 0; t < MAXTHR; t++) out[c] += g_cyc[t][c];
+    }
+}
+
+static double now_s(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
+static void tsc_calibrate(void) {
+    double t0 = now_s();
+    uint64_t c0 = __rdtsc();
+    while (now_s() - t0 < 0.05) {}
+    g_tsc_ghz = (double)(__rdtsc() - c0) / ((now_s() - t0) * 1e9);
+}
+
+/* ---------- capture of op inputs (for q3bench replay) ---------- */
+enum { CAP_RSQRT, CAP_RCP, CAP_EXP, CAP_GELU, CAP_TRIG, NCAP };
+static const char *const CAP_NAMES[NCAP] = {"rsqrt", "rcp", "exp", "gelu", "trig"};
+static const int CAP_STRIDE[NCAP] = {1, 1, 61, 31, 1};
+static FILE *g_cap[NCAP];
+static uint64_t g_cap_n[NCAP];
+
+static void cap_push(int k, const float *x, int n) {
+    if (!g_cap[k]) return;
+    for (int i = 0; i < n; i++)
+        if (g_cap_n[k]++ % CAP_STRIDE[k] == 0) fwrite(x + i, 4, 1, g_cap[k]);
+}
+
+/* ---------- safetensors loader ---------- */
+static const char *g_hdr;
+static const uint8_t *g_data;
+
+static const uint16_t *st_find(const char *name, size_t nelem) {
+    char key[256];
+    snprintf(key, sizeof key, "\"%s\"", name);
+    const char *p = strstr(g_hdr, key);
+    if (!p) { fprintf(stderr, "error: tensor %s not found\n", name); exit(1); }
+    const char *o = strstr(p, "\"data_offsets\"");
+    size_t a, b;
+    if (!o || sscanf(strchr(o, '[') + 1, "%zu , %zu", &a, &b) != 2) {
+        fprintf(stderr, "error: bad header for %s\n", name); exit(1);
+    }
+    if (b - a != nelem * 2) {
+        fprintf(stderr, "error: %s has %zu bytes, expected %zu\n", name, b - a, nelem * 2); exit(1);
+    }
+    return (const uint16_t *)(g_data + a);
+}
+
+/* Quantize and dequantize in place with the ggml block formats (32 weights,
+ * fp16 scale). This gives the quality of a quantized model; the arithmetic
+ * stays fp32. Q8_0: d = amax/127, q = round(x/d). Q4_0: d = max/-8 (max is
+ * the signed value with the largest magnitude), q = min(15, (int)(x/d + 8.5)). */
+static void fake_quant(float *w, size_t n, int fmt) {
+    for (size_t b = 0; b + 32 <= n; b += 32) {
+        float *x = w + b, amax = 0, mx = 0;
+        for (int i = 0; i < 32; i++)
+            if (fabsf(x[i]) > amax) { amax = fabsf(x[i]); mx = x[i]; }
+        if (fmt == WQ_Q8_0) {
+            float d = amax / 127.0f, id = d ? 1.0f / d : 0.0f;
+            float dh = fp16_to_f32(f32_to_fp16(d));
+            for (int i = 0; i < 32; i++) x[i] = (float)(int)roundf(x[i] * id) * dh;
+        } else {
+            float d = mx / -8.0f, id = d ? 1.0f / d : 0.0f;
+            float dh = fp16_to_f32(f32_to_fp16(d));
+            for (int i = 0; i < 32; i++) {
+                int q = (int)(x[i] * id + 8.5f);
+                q = q > 15 ? 15 : q;
+                x[i] = (float)(q - 8) * dh;
+            }
+        }
+    }
+}
+
+static float *load_f32(const char *name, size_t n, int plus_one) {
+    const uint16_t *src = st_find(name, n);
+    float *dst = aligned_alloc(64, ((n * 4 + 63) / 64) * 64);
+    for (size_t i = 0; i < n; i++) {
+        float f = u2f((uint32_t)src[i] << 16);
+        dst[i] = plus_one ? 1.0f + f : f;
+    }
+    /* Quantize the matrices only. Norm vectors stay fp32, as in ggml. */
+    if (Q3.lv[F_WQ] != WQ_F32 && n >= (size_t)D * HD) fake_quant(dst, n, Q3.lv[F_WQ]);
+    return dst;
+}
+
+static void load_model(const char *dir) {
+    char path[1024];
+    snprintf(path, sizeof path, "%s/model.safetensors", dir);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) { perror(path); exit(1); }
+    struct stat st;
+    fstat(fd, &st);
+    const uint8_t *base = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    uint64_t hl;
+    memcpy(&hl, base, 8);
+    char *hdr = malloc(hl + 1);
+    memcpy(hdr, base + 8, hl);
+    hdr[hl] = 0;
+    g_hdr = hdr;
+    g_data = base + 8 + hl;
+
+    M.embed = load_f32("model.embed_tokens.weight", (size_t)V * D, 0);
+    M.ln_final = load_f32("model.norm.weight", D, 1);
+    for (int l = 0; l < NL; l++) {
+        char n[128];
+        layer_t *L = &M.L[l];
+#define LD(field, suffix, cnt, p1) \
+        snprintf(n, sizeof n, "model.layers.%d.%s", l, suffix); L->field = load_f32(n, cnt, p1);
+        LD(ln_in, "input_layernorm.weight", D, 1)
+        LD(ln_pa, "post_attention_layernorm.weight", D, 1)
+        LD(ln_pf, "pre_feedforward_layernorm.weight", D, 1)
+        LD(ln_ff, "post_feedforward_layernorm.weight", D, 1)
+        LD(qn, "self_attn.q_norm.weight", HD, 1)
+        LD(kn, "self_attn.k_norm.weight", HD, 1)
+        LD(wq, "self_attn.q_proj.weight", (size_t)QD * D, 0)
+        LD(wk, "self_attn.k_proj.weight", (size_t)HD * D, 0)
+        LD(wv, "self_attn.v_proj.weight", (size_t)HD * D, 0)
+        LD(wo, "self_attn.o_proj.weight", (size_t)D * QD, 0)
+        LD(wg, "mlp.gate_proj.weight", (size_t)FF * D, 0)
+        LD(wu, "mlp.up_proj.weight", (size_t)FF * D, 0)
+        LD(wd, "mlp.down_proj.weight", (size_t)D * FF, 0)
+#undef LD
+        M.kc[l] = aligned_alloc(64, (size_t)MAXCTX * HD * 4);
+        M.vc[l] = aligned_alloc(64, (size_t)MAXCTX * HD * 4);
+    }
+    munmap((void *)base, st.st_size);
+    close(fd);
+    free(hdr);
+    /* Same as HF: 1 / base^(arange(0, dim, 2) / dim) in fp32. */
+    for (int i = 0; i < HD / 2; i++) {
+        M.inv_freq_local[i] = 1.0f / powf(10000.0f, (float)(2 * i) / (float)HD);
+        M.inv_freq_global[i] = 1.0f / powf(1000000.0f, (float)(2 * i) / (float)HD);
+    }
+}
+
+/* ---------- kernels with fixed code (same for all configurations) ---------- */
+
+/* Y[T x out] = X[T x in] * W[out x in]^T */
+static void matmul(float *Y, const float *X, const float *W, int T, int in, int out) {
+    TB();
+    if (T == 1)   /* decode: sgemm with M = 1 does not use the GEMV kernel */
+        gemv1(out, in, W, X, Y);
+    else
+        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, T, out, in, 1.0f, X, in, W, in, 0.0f, Y, out);
+    TE(TC_MATMUL);
+}
+
+static inline float hsum256(__m256 v) {
+    __m128 s = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
+    s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+    s = _mm_add_ss(s, _mm_movehdup_ps(s));
+    return _mm_cvtss_f32(s);
+}
+
+static inline float dot(const float *a, const float *b, int n) {
+    __m256 acc = _mm256_setzero_ps();
+    for (int i = 0; i < n; i += 8) acc = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), acc);
+    return hsum256(acc);
+}
+
+static inline float sum(const float *a, int n) {
+    __m256 acc = _mm256_setzero_ps();
+    int i = 0;
+    for (; i + 8 <= n; i += 8) acc = _mm256_add_ps(acc, _mm256_loadu_ps(a + i));
+    float s = hsum256(acc);
+    for (; i < n; i++) s += a[i];
+    return s;
+}
+
+/* out = in * rsqrt(mean(in^2) + eps) * w1  (w1 = 1 + weight). The rsqrt is the factor. */
+static void rmsnorm(float *out, const float *in, const float *w1, int n) {
+    float ss = dot(in, in, n);
+    float a = ss / (float)n + EPS;
+    cap_push(CAP_RSQRT, &a, 1);
+    float r = q3_rsqrt(a);
+    for (int i = 0; i < n; i++) out[i] = (in[i] * r) * w1[i];
+}
+
+static void rmsnorm_rows(float *out, const float *in, const float *w1, int rows, int n) {
+    TB();
+    for (int r = 0; r < rows; r++) rmsnorm(out + (size_t)r * n, in + (size_t)r * n, w1, n);
+    TE(TC_NORM);
+}
+
+/* ---------- forward ---------- */
+
+typedef struct {
+    float *x, *h, *q, *k, *v, *att, *o, *g, *u;
+    float *sin_l, *cos_l, *sin_g, *cos_g, *ang;
+    float *score[MAXTHR];
+    int cap;   /* rows */
+} work_t;
+
+static work_t W;
+
+static float *falloc(size_t n) { return aligned_alloc(64, ((n * 4 + 63) / 64) * 64); }
+
+static void work_alloc(int T) {
+    W.cap = T;
+    W.x = falloc((size_t)T * D); W.h = falloc((size_t)T * D); W.o = falloc((size_t)T * D);
+    W.q = falloc((size_t)T * QD); W.att = falloc((size_t)T * QD);
+    W.k = falloc((size_t)T * HD); W.v = falloc((size_t)T * HD);
+    W.g = falloc((size_t)T * FF); W.u = falloc((size_t)T * FF);
+    W.sin_l = falloc((size_t)T * HD / 2); W.cos_l = falloc((size_t)T * HD / 2);
+    W.sin_g = falloc((size_t)T * HD / 2); W.cos_g = falloc((size_t)T * HD / 2);
+    W.ang = falloc((size_t)T * HD / 2);
+    for (int i = 0; i < MAXTHR; i++) W.score[i] = falloc(MAXCTX);
+}
+
+/* HF rotate_half form: out[i] = x[i] c[i] - x[i+128] s[i]; out[i+128] = x[i+128] c[i] + x[i] s[i]. */
+static void rope_apply(float *x, const float *s, const float *c) {
+    for (int i = 0; i < HD / 2; i++) {
+        float a = x[i], b = x[i + HD / 2];
+        x[i] = a * c[i] - b * s[i];
+        x[i + HD / 2] = b * c[i] + a * s[i];
+    }
+}
+
+static void trig_tables(int T, int pos0, const float *inv, float *s, float *c) {
+    TB();
+    for (int t = 0; t < T; t++)
+        for (int i = 0; i < HD / 2; i++) W.ang[(size_t)t * HD / 2 + i] = (float)(pos0 + t) * inv[i];
+    cap_push(CAP_TRIG, W.ang, T * HD / 2);
+    q3_sincos(W.ang, s, c, T * HD / 2);
+    TE(TC_TRIG);
+}
+
+/* Attention for one query row of one head. Uses cache rows [lo, p]. */
+static void attend(float *out, const float *q, int l, int lo, int p) {
+    float *sc = W.score[omp_get_thread_num()];
+    int n = p - lo + 1;
+    const float *kc = M.kc[l] + (size_t)lo * HD, *vc = M.vc[l] + (size_t)lo * HD;
+    {
+        TB();
+        for (int j = 0; j < n; j++) sc[j] = dot(q, kc + (size_t)j * HD, HD) * 0.0625f;   /* 256^-0.5 */
+        TE(TC_ATTN_DOT);
+    }
+    {
+        TB();
+        float m = -FLT_MAX;
+        for (int j = 0; j < n; j++) m = sc[j] > m ? sc[j] : m;
+        for (int j = 0; j < n; j++) sc[j] -= m;
+        cap_push(CAP_EXP, sc, n);
+        q3_exp(sc, n);
+        float s = sum(sc, n);
+        cap_push(CAP_RCP, &s, 1);
+        float inv = q3_rcp(s);
+        for (int j = 0; j < n; j++) sc[j] *= inv;
+        TE(TC_SOFTMAX);
+    }
+    {
+        TB();
+        __m256 acc[HD / 8];
+        for (int i = 0; i < HD / 8; i++) acc[i] = _mm256_setzero_ps();
+        for (int j = 0; j < n; j++) {
+            __m256 pj = _mm256_set1_ps(sc[j]);
+            const float *vr = vc + (size_t)j * HD;
+            for (int i = 0; i < HD / 8; i++) acc[i] = _mm256_fmadd_ps(pj, _mm256_loadu_ps(vr + 8 * i), acc[i]);
+        }
+        for (int i = 0; i < HD / 8; i++) _mm256_storeu_ps(out + 8 * i, acc[i]);
+        TE(TC_ATTN_DOT);
+    }
+}
+
+static int g_capture_serial;
+
+/* Run T tokens at positions pos0..pos0+T-1. Output: final-normed hidden in W.h. */
+static void forward(const int *tok, int T, int pos0) {
+    if (T > W.cap || pos0 + T > MAXCTX) { fprintf(stderr, "error: context too long\n"); exit(1); }
+    {
+        TB();
+        const float scale = sqrtf((float)D);
+        for (int t = 0; t < T; t++)
+            for (int i = 0; i < D; i++) W.x[(size_t)t * D + i] = M.embed[(size_t)tok[t] * D + i] * scale;
+        TE(TC_OTHER);
+    }
+    trig_tables(T, pos0, M.inv_freq_local, W.sin_l, W.cos_l);
+    trig_tables(T, pos0, M.inv_freq_global, W.sin_g, W.cos_g);
+
+    for (int l = 0; l < NL; l++) {
+        layer_t *L = &M.L[l];
+        int glob = is_global(l);
+        const float *S = glob ? W.sin_g : W.sin_l, *C = glob ? W.cos_g : W.cos_l;
+
+        rmsnorm_rows(W.h, W.x, L->ln_in, T, D);
+        matmul(W.q, W.h, L->wq, T, D, QD);
+        matmul(W.k, W.h, L->wk, T, D, HD);
+        matmul(W.v, W.h, L->wv, T, D, HD);
+        rmsnorm_rows(W.q, W.q, L->qn, T * NH, HD);
+        rmsnorm_rows(W.k, W.k, L->kn, T, HD);
+        {
+            TB();
+            for (int t = 0; t < T; t++) {
+                const float *s = S + (size_t)t * HD / 2, *c = C + (size_t)t * HD / 2;
+                for (int h = 0; h < NH; h++) rope_apply(W.q + (size_t)t * QD + h * HD, s, c);
+                rope_apply(W.k + (size_t)t * HD, s, c);
+            }
+            TE(TC_ROPE);
+        }
+        {
+            TB();
+            memcpy(M.kc[l] + (size_t)pos0 * HD, W.k, (size_t)T * HD * 4);
+            memcpy(M.vc[l] + (size_t)pos0 * HD, W.v, (size_t)T * HD * 4);
+            TE(TC_OTHER);
+        }
+#pragma omp parallel for schedule(dynamic, 8) if (!g_capture_serial)
+        for (int th = 0; th < T * NH; th++) {
+            int t = th / NH, h = th % NH, p = pos0 + t;
+            int lo = glob ? 0 : (p - WINDOW + 1 > 0 ? p - WINDOW + 1 : 0);
+            attend(W.att + (size_t)t * QD + h * HD, W.q + (size_t)t * QD + h * HD, l, lo, p);
+        }
+        matmul(W.o, W.att, L->wo, T, QD, D);
+        rmsnorm_rows(W.o, W.o, L->ln_pa, T, D);
+        {
+            TB();
+            for (size_t i = 0; i < (size_t)T * D; i++) W.x[i] += W.o[i];
+            TE(TC_OTHER);
+        }
+        rmsnorm_rows(W.h, W.x, L->ln_pf, T, D);
+        matmul(W.g, W.h, L->wg, T, D, FF);
+        matmul(W.u, W.h, L->wu, T, D, FF);
+        {
+            TB();
+            cap_push(CAP_GELU, W.g, T * FF);
+            q3_gelu(W.g, T * FF);
+            TE(TC_GELU);
+        }
+        {
+            TB();
+            for (size_t i = 0; i < (size_t)T * FF; i++) W.g[i] *= W.u[i];
+            TE(TC_OTHER);
+        }
+        matmul(W.o, W.g, L->wd, T, FF, D);
+        rmsnorm_rows(W.o, W.o, L->ln_ff, T, D);
+        {
+            TB();
+            for (size_t i = 0; i < (size_t)T * D; i++) W.x[i] += W.o[i];
+            TE(TC_OTHER);
+        }
+    }
+    rmsnorm_rows(W.h, W.x, M.ln_final, T, D);
+}
+
+/* ---------- token files ---------- */
+
+static int read_ids_line(FILE *f, int *ids, int max) {
+    int n = 0, c;
+    long v = 0;
+    int in = 0;
+    while ((c = fgetc(f)) != EOF) {
+        if (c >= '0' && c <= '9') { v = v * 10 + (c - '0'); in = 1; continue; }
+        if (in && n < max) ids[n++] = (int)v;
+        v = 0; in = 0;
+        if (c == '\n' && n > 0) return n;
+    }
+    if (in && n < max) ids[n++] = (int)v;
+    return n;
+}
+
+/* ---------- metrics ---------- */
+
+typedef struct {
+    double kl_mean, kl_p99, kl_max, top1_agree, ppl, ppl_ref, lp_maxabs;
+    double gen_first_div, gen_exact;
+    int gen_ran;
+    double ns_prefill[NTC], ns_decode[NTC], ns_prefill_total, ns_decode_total;
+    double wall_s;
+} metrics_t;
+
+static int cmp_d(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+#define LM_CHUNK 32
+
+/* Log-softmax with exact math (double accumulation). This is not a factor. */
+static void log_softmax(const float *z, float *lp, int *argmax) {
+    float m = -FLT_MAX;
+    int am = 0;
+    for (int i = 0; i < V; i++) if (z[i] > m) { m = z[i]; am = i; }
+    double s = 0;
+    for (int i = 0; i < V; i++) s += exp((double)z[i] - m);
+    double lse = m + log(s);
+    for (int i = 0; i < V; i++) lp[i] = (float)((double)z[i] - lse);
+    *argmax = am;
+}
+
+static void lm_head(float *logits, const float *h, int T) {
+    TB();
+    if (T == 1)
+        gemv1(V, D, M.embed, h, logits);
+    else
+        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, T, V, D, 1.0f, h, D, M.embed, D, 0.0f, logits, V);
+    TE(TC_LMHEAD);
+}
+
+/* Teacher-forced eval. make_ref: write lp to ref file. Else: compare with ref. */
+static void eval_text(const int *tok, int T, const char *ref_path, int make_ref,
+                      const char *dump_path, int dump_stride, metrics_t *mt) {
+    uint64_t c0[NTC], c1[NTC];
+    tc_sum(c0);
+    forward(tok, T, 0);
+    tc_sum(c1);
+    double tot = 0;
+    for (int c = 0; c < NTC; c++) {
+        mt->ns_prefill[c] = (c1[c] - c0[c]) / g_tsc_ghz / T;
+        if (c != TC_LMHEAD) tot += mt->ns_prefill[c];
+    }
+    mt->ns_prefill_total = tot;
+
+    int P = T - 1;   /* predicted positions */
+    size_t bytes = (size_t)P * V * 4;
+    float *ref = NULL;
+    FILE *rf = NULL;
+    if (make_ref) {
+        rf = fopen(ref_path, "wb");
+        if (!rf) { perror(ref_path); exit(1); }
+    } else {
+        int fd = open(ref_path, O_RDONLY);
+        if (fd < 0) { perror(ref_path); fprintf(stderr, "hint: run --make-ref first\n"); exit(1); }
+        struct stat st;
+        fstat(fd, &st);
+        if ((size_t)st.st_size != bytes) {
+            fprintf(stderr, "error: %s has %zu bytes, expected %zu (different eval length?)\n",
+                    ref_path, (size_t)st.st_size, bytes);
+            exit(1);
+        }
+        ref = mmap(NULL, bytes, PROT_READ, MAP_SHARED, fd, 0);
+        close(fd);
+    }
+    FILE *df = dump_path ? fopen(dump_path, "wb") : NULL;
+
+    float *logits = falloc((size_t)LM_CHUNK * V), *lp = falloc((size_t)LM_CHUNK * V);
+    double *kl = malloc(sizeof(double) * P), *nll = malloc(sizeof(double) * P), *nll_ref = malloc(sizeof(double) * P);
+    int *agree = malloc(sizeof(int) * P);
+    double lpmax = 0;
+
+    for (int t0 = 0; t0 < P; t0 += LM_CHUNK) {
+        int n = P - t0 < LM_CHUNK ? P - t0 : LM_CHUNK;
+        lm_head(logits, W.h + (size_t)t0 * D, n);
+        if (df)
+            for (int i = 0; i < n; i++)
+                if ((t0 + i) % dump_stride == 0) fwrite(logits + (size_t)i * V, 4, V, df);
+#pragma omp parallel for schedule(dynamic, 1) reduction(max : lpmax)
+        for (int i = 0; i < n; i++) {
+            int t = t0 + i, am;
+            float *z = logits + (size_t)i * V, *l = lp + (size_t)i * V;
+            log_softmax(z, l, &am);
+            nll[t] = -l[tok[t + 1]];
+            if (make_ref) { kl[t] = 0; agree[t] = 1; nll_ref[t] = nll[t]; continue; }
+            const float *r = ref + (size_t)t * V;
+            double k = 0, mx = 0;
+            float rm = -FLT_MAX;
+            int ram = 0;
+            for (int j = 0; j < V; j++) {
+                double d = (double)r[j] - l[j];
+                k += exp((double)r[j]) * d;
+                if (fabs(d) > mx) mx = fabs(d);
+                if (r[j] > rm) { rm = r[j]; ram = j; }
+            }
+            kl[t] = k;
+            agree[t] = (ram == am);
+            nll_ref[t] = -r[tok[t + 1]];
+            if (mx > lpmax) lpmax = mx;
+        }
+        if (rf) fwrite(lp, 4, (size_t)n * V, rf);
+    }
+    if (rf) fclose(rf);
+    if (df) fclose(df);
+    if (ref) munmap(ref, bytes);
+
+    double ks = 0, ns = 0, nrs = 0;
+    int ag = 0;
+    for (int t = 0; t < P; t++) { ks += kl[t]; ns += nll[t]; nrs += nll_ref[t]; ag += agree[t]; }
+    mt->kl_mean = ks / P;
+    mt->ppl = exp(ns / P);
+    mt->ppl_ref = exp(nrs / P);
+    mt->top1_agree = (double)ag / P;
+    mt->lp_maxabs = lpmax;
+    qsort(kl, P, sizeof(double), cmp_d);
+    mt->kl_p99 = kl[(int)(0.99 * (P - 1))];
+    mt->kl_max = kl[P - 1];
+    free(logits); free(lp); free(kl); free(nll); free(nll_ref); free(agree);
+}
+
+/* ---------- greedy generation ---------- */
+#define GEN_N 64
+#define MAXPROMPTS 16
+
+static int greedy_next(float *logits) {
+    lm_head(logits, W.h, 1);
+    int am = 0;
+    for (int i = 1; i < V; i++) if (logits[i] > logits[am]) am = i;
+    return am;
+}
+
+/* Returns the number of generated tokens. Stops at <eos>=1 or <end_of_turn>=106. */
+static int generate(const int *prompt, int n, int *out, int *ntok_decoded) {
+    static float *logits;
+    if (!logits) logits = falloc(V);
+    forward(prompt, n, 0);
+    /* Use only the last row: copy it to row 0. */
+    memmove(W.h, W.h + (size_t)(n - 1) * D, D * 4);
+    int g = 0, pos = n;
+    int nx = greedy_next(logits);
+    while (1) {
+        out[g++] = nx;
+        if (nx == 1 || nx == 106 || g >= GEN_N) break;
+        forward(&nx, 1, pos++);
+        (*ntok_decoded)++;
+        nx = greedy_next(logits);
+    }
+    return g;
+}
+
+static void run_gen(const char *prompts_path, const char *ref_gen_path, int make_ref,
+                    const char *gen_out, metrics_t *mt) {
+    FILE *pf = fopen(prompts_path, "r");
+    if (!pf) { perror(prompts_path); exit(1); }
+    FILE *rg = fopen(ref_gen_path, make_ref ? "w" : "r");
+    if (!rg) { perror(ref_gen_path); exit(1); }
+    FILE *go = gen_out ? fopen(gen_out, "w") : NULL;
+    static int prompt[MAXCTX], out[GEN_N], refo[GEN_N];
+    int np = 0, n, ndec = 0;
+    double fd = 0;
+    int exact = 0;
+    uint64_t c0[NTC], c1[NTC];
+    tc_sum(c0);
+    while ((n = read_ids_line(pf, prompt, MAXCTX)) > 0 && np < MAXPROMPTS) {
+        int g = generate(prompt, n, out, &ndec);
+        if (go) { for (int i = 0; i < g; i++) fprintf(go, "%d ", out[i]); fprintf(go, "\n"); }
+        if (make_ref) {
+            for (int i = 0; i < g; i++) fprintf(rg, "%d ", out[i]);
+            fprintf(rg, "\n");
+        } else {
+            int rn = read_ids_line(rg, refo, GEN_N), d = 0;
+            while (d < g && d < rn && out[d] == refo[d]) d++;
+            fd += d;
+            if (d == g && d == rn) exact++;
+        }
+        np++;
+    }
+    tc_sum(c1);
+    /* Decode timing covers only the single-token forward calls. Prompt
+     * prefill is also included in c1-c0, so this is an upper bound. */
+    double tot = 0;
+    for (int c = 0; c < NTC; c++) {
+        mt->ns_decode[c] = ndec ? (c1[c] - c0[c]) / g_tsc_ghz / ndec : 0;
+        if (c != TC_LMHEAD) tot += mt->ns_decode[c];
+    }
+    mt->ns_decode_total = tot;
+    mt->gen_first_div = np ? fd / np : 0;
+    mt->gen_exact = exact;
+    mt->gen_ran = 1;
+    fclose(pf); fclose(rg);
+    if (go) fclose(go);
+}
+
+/* ---------- output ---------- */
+
+static void print_json(const metrics_t *m, int T, int threads) {
+    printf("{\"config\":{");
+    for (int f = 0; f < F_COUNT; f++)
+        printf("%s\"%s\":\"%s\"", f ? "," : "", Q3_FACTOR_NAMES[f], Q3_LEVELS[f][Q3.lv[f]]);
+    printf("},\"tokens\":%d,\"threads\":%d,", T, threads);
+    printf("\"kl_mean\":%.6e,\"kl_p99\":%.6e,\"kl_max\":%.6e,\"top1_agree\":%.6f,"
+           "\"ppl\":%.6f,\"ppl_ref\":%.6f,\"ppl_ratio\":%.8f,\"lp_maxabs\":%.6e,",
+           m->kl_mean, m->kl_p99, m->kl_max, m->top1_agree, m->ppl, m->ppl_ref,
+           m->ppl / m->ppl_ref, m->lp_maxabs);
+    if (m->gen_ran) printf("\"gen_first_div\":%.3f,\"gen_exact\":%.0f,", m->gen_first_div, m->gen_exact);
+    for (int c = 0; c < NTC; c++) printf("\"ns_%s\":%.1f,", TC_NAMES[c], m->ns_prefill[c]);
+    printf("\"ns_total\":%.1f,", m->ns_prefill_total);
+    if (m->gen_ran) {
+        for (int c = 0; c < NTC; c++) printf("\"ns_dec_%s\":%.1f,", TC_NAMES[c], m->ns_decode[c]);
+        printf("\"ns_dec_total\":%.1f,", m->ns_decode_total);
+    }
+    printf("\"wall_s\":%.2f}\n", m->wall_s);
+}
+
+static int print_metric(const metrics_t *m, const char *name) {
+    struct { const char *n; double v; } tab[] = {
+        {"kl_mean", m->kl_mean}, {"kl_p99", m->kl_p99}, {"kl_max", m->kl_max},
+        {"top1_agree", m->top1_agree}, {"ppl", m->ppl}, {"ppl_ratio", m->ppl / m->ppl_ref},
+        {"lp_maxabs", m->lp_maxabs}, {"gen_first_div", m->gen_first_div}, {"gen_exact", m->gen_exact},
+        {"ns_total", m->ns_prefill_total}, {"ns_dec_total", m->ns_decode_total},
+        {"log10_kl", log10(m->kl_mean > 1e-10 ? m->kl_mean : 1e-10)},   /* floor below the 2e-9 thread-order noise */
+    };
+    for (size_t i = 0; i < sizeof tab / sizeof *tab; i++)
+        if (!strcmp(tab[i].n, name)) { printf("%.9g\n", tab[i].v); return 0; }
+    for (int c = 0; c < NTC; c++) {
+        char n[64];
+        snprintf(n, sizeof n, "ns_%s", TC_NAMES[c]);
+        if (!strcmp(n, name)) { printf("%.9g\n", m->ns_prefill[c]); return 0; }
+        snprintf(n, sizeof n, "ns_dec_%s", TC_NAMES[c]);
+        if (!strcmp(n, name)) { printf("%.9g\n", m->ns_decode[c]); return 0; }
+    }
+    fprintf(stderr, "error: unknown metric %s\n", name);
+    return 2;
+}
+
+static void usage(void) {
+    fprintf(stderr,
+        "usage: q3lm [options]\n"
+        "  --model DIR        model directory (default ../model/gemma-3-270M-it)\n"
+        "  --eval FILE        eval token ids (default data/eval.ids)\n"
+        "  --prompts FILE     chat prompt ids, one line each (default data/prompts.ids)\n"
+        "  --ref PREFIX       reference file prefix (default data/ref)\n"
+        "  --make-ref         write the reference (all factors must be exact/scalar)\n"
+        "  --gen              also run greedy generation and compare\n"
+        "  --gen-out FILE     write generated ids\n"
+        "  --threads N        threads (default 1; timing is valid for 1 only)\n"
+        "  --max-tokens N     use only the first N eval tokens\n"
+        "  --metric NAME      print one metric (for robust)\n"
+        "  --all              print all metrics as JSON (default)\n"
+        "  --dump-logits FILE STRIDE   write raw logits of every STRIDE-th position\n"
+        "  --capture DIR      write sampled op inputs for q3bench replay\n"
+        "Factors (env Q3_/ROBUST_/MORRIS_/SOBOL_/TAGUCHI_/OFAT_/GRID_<name>):\n");
+    for (int f = 0; f < F_COUNT; f++) {
+        fprintf(stderr, "  %-6s", Q3_FACTOR_NAMES[f]);
+        for (int i = 0; Q3_LEVELS[f][i]; i++) fprintf(stderr, " %s", Q3_LEVELS[f][i]);
+        fprintf(stderr, "\n");
+    }
+}
+
+int main(int argc, char **argv) {
+    /* OpenMP workers that spin after a parallel region compete with the
+     * OpenBLAS threads. libgomp reads the policy at load time, so set it and
+     * run the program again. */
+    if (!getenv("OMP_WAIT_POLICY")) {
+        setenv("OMP_WAIT_POLICY", "PASSIVE", 1);
+        execv("/proc/self/exe", argv);
+    }
+    const char *model = "../model/gemma-3-270M-it", *eval = "data/eval.ids",
+               *prompts = "data/prompts.ids", *refp = "data/ref", *metric = NULL,
+               *dump = NULL, *capdir = NULL, *gen_out = NULL;
+    int make_ref = 0, gen = 0, threads = 1, maxtok = 0, dump_stride = 1;
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i];
+#define NEXT (i + 1 < argc ? argv[++i] : (usage(), exit(2), ""))
+        if (!strcmp(a, "--model")) model = NEXT;
+        else if (!strcmp(a, "--eval")) eval = NEXT;
+        else if (!strcmp(a, "--prompts")) prompts = NEXT;
+        else if (!strcmp(a, "--ref")) refp = NEXT;
+        else if (!strcmp(a, "--make-ref")) make_ref = 1;
+        else if (!strcmp(a, "--gen")) gen = 1;
+        else if (!strcmp(a, "--gen-out")) gen_out = NEXT;
+        else if (!strcmp(a, "--threads")) threads = atoi(NEXT);
+        else if (!strcmp(a, "--max-tokens")) maxtok = atoi(NEXT);
+        else if (!strcmp(a, "--metric")) metric = NEXT;
+        else if (!strcmp(a, "--all")) metric = NULL;
+        else if (!strcmp(a, "--dump-logits")) { dump = NEXT; dump_stride = atoi(NEXT); }
+        else if (!strcmp(a, "--capture")) capdir = NEXT;
+        else { usage(); return 2; }
+#undef NEXT
+    }
+    q3_cfg_from_env();
+    if (make_ref)
+        for (int f = 0; f < F_COUNT; f++)
+            if (Q3.lv[f] != 0) { fprintf(stderr, "error: --make-ref needs all factors at level 0\n"); return 2; }
+    if (threads < 1 || threads > MAXTHR) threads = 1;
+    g_threads = threads;
+    omp_set_num_threads(threads);
+    openblas_set_num_threads(threads);
+    tsc_calibrate();
+
+    static int tok[MAXCTX];
+    FILE *ef = fopen(eval, "r");
+    if (!ef) { perror(eval); return 1; }
+    int T = read_ids_line(ef, tok, MAXCTX);
+    fclose(ef);
+    if (maxtok > 0 && maxtok < T) T = maxtok;
+    if (T < 2) { fprintf(stderr, "error: eval text too short\n"); return 1; }
+
+    if (capdir) {
+        g_capture_serial = 1;
+        mkdir(capdir, 0755);
+        for (int k = 0; k < NCAP; k++) {
+            char p[1024];
+            snprintf(p, sizeof p, "%s/%s.f32", capdir, CAP_NAMES[k]);
+            g_cap[k] = fopen(p, "wb");
+        }
+    }
+
+    double t0 = now_s();
+    load_model(model);
+    fprintf(stderr, "loaded model in %.1f s; tsc %.3f GHz; %d eval tokens\n", now_s() - t0, g_tsc_ghz, T);
+    work_alloc(T > 512 ? T : 512);
+
+    metrics_t mt = {0};
+    char path[1024], gpath[1024];
+    snprintf(path, sizeof path, "%s.lp32", refp);
+    snprintf(gpath, sizeof gpath, "%s_gen.ids", refp);
+    t0 = now_s();
+    eval_text(tok, T, path, make_ref, dump, dump_stride > 0 ? dump_stride : 1, &mt);
+    if (capdir)
+        for (int k = 0; k < NCAP; k++) fclose(g_cap[k]), g_cap[k] = NULL;
+    if (gen || make_ref) run_gen(prompts, gpath, make_ref, gen_out, &mt);
+    mt.wall_s = now_s() - t0;
+    if (metric) return print_metric(&mt, metric);
+    print_json(&mt, T, threads);
+    return 0;
+}

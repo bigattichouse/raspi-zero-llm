@@ -1,0 +1,161 @@
+# Quake-Style Math in an LLM Forward Pass — BluePrint Specification
+
+Status: COMPILED 2026-12-24. R1, R2, R6 pass.
+Background: `../quake_style_llm_math_experiments.md` (function candidates and error metrics).
+
+## 1. Purpose
+
+Find out if approximate math functions ("Quake-style" tricks) can replace
+exact libm functions in a transformer forward pass. Measure two things:
+
+1. The change in model output (quality).
+2. The change in time for each operation class (speed).
+
+The weights do not change. Only the math functions change.
+
+## 2. Glossary
+
+| Term | Meaning |
+|---|---|
+| engine | The standalone C program `q3lm` that runs the gemma-3-270m-it forward pass. |
+| reference run | An engine run with every factor at level `exact`. |
+| factor | One math function that the engine can approximate. |
+| level | One implementation of a factor (for example `exact`, `quake1`). |
+| configuration | One level for each factor. |
+| eval text | A fixed token sequence that the engine reads with teacher forcing. |
+| chat prompts | Five fixed prompts for greedy generation. |
+| op class | A group of operations that the engine times as one: `norm`, `attn_softmax`, `gelu`, `rope`, `matmul`, `other`. |
+| NR step | One Newton-Raphson refinement iteration. |
+
+## 3. Model facts (from `model/gemma-3-270M-it/config.json`)
+
+- 18 layers, hidden 640, MLP 2048, 4 query heads, 1 KV head, head_dim 256.
+- Layers 5, 11, 17 use full attention with RoPE base 1e6. Other layers use a sliding window of 512 with RoPE base 1e4.
+- RMSNorm uses `x * rsqrt(mean(x^2) + 1e-6) * (1 + w)`.
+- Each layer has input, post-attention, pre-FFN, and post-FFN norms, and q_norm and k_norm for each head.
+- The engine multiplies embeddings by sqrt(640). The attention scale is 256^-0.5.
+- MLP: `down(gelu_tanh(gate(x)) * up(x))`. The LM head uses the tied embedding matrix.
+- Weights: bf16 safetensors. The engine converts them to fp32 at load. All arithmetic is fp32.
+
+## 4. Factors and levels
+
+| Factor | Used in | Levels |
+|---|---|---|
+| `rsqrt` | all RMSNorms | `exact` (1/sqrtf), `quake0` (0x5f3759df seed), `quake1`, `quake2` (1 or 2 NR steps), `hw0`, `hw1` (`rsqrtss` + 0 or 1 NR step) |
+| `exp` | attention softmax | `exact` (expf), `schraudolph` (bit-linear), `poly3`, `poly5` (range-reduced 2^x) |
+| `rcp` | 1/sum in softmax | `exact`, `seed0`, `seed1`, `seed2` (0x7ef311c3 seed + NR steps), `hw0`, `hw1` (`rcpss` + 0 or 1 NR step) |
+| `gelu` | MLP activation | `exact` (tanhf), `pade3`, `pade7` (clamped Padé tanh), `sigexp` (x*sigmoid(2u) with the selected `exp`), `f16tab` (fp16 lookup table, the ggml CPU method) |
+| `trig` | RoPE sin/cos tables | `exact`, `poly_hi` (Taylor 7/8), `poly_lo` (Taylor 3/4), after Cody-Waite quadrant reduction |
+| `simd` | exp, gelu, trig | `scalar`, `avx2`. The AVX2 `exact` level uses glibc libmvec. |
+
+The engine reads each factor from an environment variable: `Q3_<factor>`, else
+`ROBUST_<factor>`, `MORRIS_<factor>`, `SOBOL_<factor>`, `TAGUCHI_<factor>`.
+
+Note: the LM-head softmax affects sampling only. The engine always calculates
+the metric logits and probabilities with exact math, so that the metric does not
+measure itself.
+
+## 5. Response metrics (one row per run)
+
+Quality (teacher-forced eval text, compared with the stored reference run):
+- `kl_mean`, `kl_p99`, `kl_max`: KL(reference || candidate) per token, in nats.
+- `top1_agree`: fraction of positions where argmax is the same.
+- `ppl`, `ppl_ratio`: perplexity of the eval text, and the ratio to the reference.
+- `lp_maxabs`: maximum absolute log-probability difference.
+- Noise floor: the exact configuration at 1 thread against the 16-thread reference gives `kl_mean` = 2.1e-9 (OpenBLAS summation order). A result below about 1e-8 is not different from exact.
+
+Quality (greedy generation, 5 chat prompts, 64 new tokens each):
+- `gen_first_div`: mean index of the first token that is different from the reference (64 = no difference).
+- `gen_exact`: number of prompts with a fully identical output.
+
+Speed:
+- `ns_<opclass>`: nanoseconds per token for each op class (rdtsc, converted to ns).
+- `ns_total`: nanoseconds per token for the full forward pass.
+- Microbenchmark (separate program `q3bench`): ns per element and max/RMS/ULP error for each level, on normal(0,1), normal(0,4), and replayed activations.
+
+## 6. Requirements
+
+R1. The engine shall load `model.safetensors` (bf16) and run the gemma-3 forward pass in fp32.
+  Verify: The reference run on the eval text gives `top1_agree >= 0.999` and `logit_maxabs <= 1e-2` against HF transformers fp32 logits.
+  Result 2026-12-24: PASS. 224 positions, max abs 1.4e-4, KL 1.5e-11, top-1 1.000.
+
+R2. When all factors are `exact`, the engine shall give the same logits in each run.
+  Verify: Two reference runs at the same thread count. Expect: `lp_maxabs == 0`.
+  Result 2026-12-24: PASS (0, and 5/5 generations identical).
+
+R3. When a factor environment variable has a value that is not a level, the engine shall stop with exit code 2 and print the valid levels.
+
+R4. The engine shall print one number to stdout when `--metric NAME` is given, and a JSON object with all metrics when `--all` is given.
+
+R5. The engine shall time each op class with the CPU time-stamp counter, without changing the order of operations.
+
+R6. The `scalar` and `avx2` paths of a level shall give results within the documented error of that level.
+  Verify: `q3bench --check`. Expect: for each element, |avx2 - scalar| <= the larger max error of the two paths + 4 ulp of the value.
+  Result 2026-12-24: PASS.
+
+R7. The eval text shall contain prose, code, and a chat-format turn, with 1500 to 2500 tokens. The engine shall read it as token ids from `data/eval.ids`.
+  Result: 1792 tokens, made by `tools/make_eval.py` with the HF tokenizer.
+
+R8. The engine shall use one thread for the timed results. (Use `--threads N` only for fast quality sweeps.)
+
+R9. The engine shall run single-token GEMV on one thread, so that greedy generation does not change with `--threads`.
+
+## 7. Experiment plan (robust)
+
+E1. Microbenchmarks: run `q3bench` for each factor and level. Plot error against ns/element.
+E2. One factor at a time: each level of each factor, with the other factors `exact`. This gives the "cost" of each approximation alone.
+E3. Morris screen (`robust screen`) over all factors, response `kl_mean`. This shows which factors have an effect and which interact (for example `exp` and `rcp` in softmax).
+E4. Sobol (`robust funnel`) on the factors that remain after E3.
+E5. Taguchi (L9/L27) for "fastest configuration with `top1_agree >= 0.99`". Confirm the result.
+E6. Report: error-against-speed frontier for each op class, and a statement that answers the question "does fast-and-close-enough work?"
+E7. Potato target: approximate multiply inside the dot products (factor `mul`). See section 10.
+
+## 8. Layout
+
+```
+quake3-model/
+  spec/quake-llm.md        this file
+  src/q3math.h             all factor levels (scalar + AVX2)
+  src/q3lm.c               engine (load, forward, metrics, generation)
+  src/q3bench.c            microbenchmarks and R6 check
+  tools/make_eval.py       eval text -> data/eval.ids (HF tokenizer)
+  tools/fit_coeffs.py      exp2 polynomial fit -> src/q3coef.h
+  tools/hf_ref.py          HF fp32 reference logits (venv) for R1
+  data/                    eval.ids, prompts, reference logits
+  experiments/             .space files, run scripts, results, reports
+  CHANGELOG.md
+  Makefile
+```
+
+## 9. Decisions
+
+- E2 and E3 results (2026-12-24): KL is additive over factors. Over 58 Morris configurations, measured KL / sum of single-factor KL has log10 mean +0.004, standard deviation 0.03, worst +0.10. Each single-factor KL follows KL ~ (max error)^2. The Morris "interacting/nonlinear" flags come from the step from the noise floor to the crude levels, not from interaction.
+- Thus E4 (Sobol) is not necessary. E5 becomes: choose the fastest level of each factor that fits a KL budget (separable), then confirm the full configuration with one run.
+- trig has mu* 0.18 (log10 KL), the smallest effect. Drop it from further screening; use poly_hi or poly_lo.
+
+- The reference log-probabilities are stored in fp32 (`data/ref.lp32`, 1.9 GB, 1791 x 262144). fp16 storage was rejected: its resolution at log-probability -20 is 0.016, which is larger than the effects to measure.
+- The eval text is tokenized with the HF tokenizer, not llama-tokenize, because HF is the R1 reference.
+
+## 10. Planned factor: `mul` (logged 2026-12-24)
+
+Goal: run a model on weak hardware ("a potato"): no FPU, soft-float, or no SIMD.
+The transcendental factors (sections 4 to 7) can save at most about 14 % of
+prefill time, because the dot products and matmuls use about 84 %. This
+factor applies the Quake bit trick to the multiply in each dot product.
+
+Principle: the bit pattern of an IEEE float is approximately a scaled and
+shifted log2 of its value. Thus `bits(a) + bits(b) - 0x3F800000` is
+approximately `bits(a * b)`. One integer add replaces one float multiply.
+
+| Level | Method | Expected error per multiply |
+|---|---|---|
+| `exact` | fp32 multiply (FMA) | 0.5 ulp |
+| `mitchell` | Mitchell (1962): add magnitude bits, XOR the signs | max 11.1 % relative, bias -3.8 % |
+| `lmul` | L-Mul (Luo and Sun, 2024): Mitchell plus a constant mantissa correction | near bf16 multiply error |
+
+Requirements (draft):
+- R10. When `mul` is not `exact`, the engine shall use the approximate multiply in all dot products: projections, MLP, attention QK and PV, and the LM head.
+- R11. The accumulation shall stay fp32 addition. Only the multiply changes.
+- R12. The engine shall report the integer and float operation counts for each token, so that the speed on a target without an FPU can be estimated.
+
+Expectation on this x86 CPU: slower than FMA (AVX2 does a fused multiply-add in one instruction). On x86 this experiment measures only quality. The speed claim needs a target without an FPU (for example RP2040 or Cortex-M0) or an operation-count model.

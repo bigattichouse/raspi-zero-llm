@@ -1,0 +1,5 @@
+Explain in three sentences why the sky is blue.
+Write a short Python function that returns the n-th Fibonacci number.
+What is the capital of Australia, and why was it chosen?
+Give me a list of five tips for sleeping better.
+Translate "The weather is nice today, let's go to the park." into French and Spanish.

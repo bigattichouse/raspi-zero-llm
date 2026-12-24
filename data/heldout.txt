@@ -1,0 +1,52 @@
+The regional water board met on Tuesday to discuss the summer forecast. Reservoir levels are at sixty-two percent of capacity, which is lower than the ten-year average for this time of year but higher than the levels recorded during the drought three years ago. The board's hydrologist said that snowpack in the mountains melted earlier than usual because of a warm spell in April, and that most of the runoff has already reached the reservoirs. She recommended voluntary restrictions on lawn watering, beginning in June, and asked the board to prepare mandatory restrictions in case the levels fall below fifty percent by the end of July.
+
+Several farmers spoke during the public comment period. One of them, who grows almonds and stone fruit on the east side of the valley, said that the allocation for agricultural users had been cut twice in five years, and that each cut forced growers to choose which trees to keep alive. Another speaker, a teacher from the city, asked why golf courses were still allowed to water in the middle of the day. The board chair said that the golf courses use recycled water for most of their irrigation, but agreed that the rules should be reviewed.
+
+The board also heard a report on the new treatment plant. Construction is about three months behind schedule because of delays in the delivery of membrane filters. The contractor expects the plant to begin operation in the spring of next year. When complete, it will treat up to forty million liters per day, enough to supply about a hundred and fifty thousand residents. The plant uses a combination of ultrafiltration and reverse osmosis, and it will be able to treat water from the river during periods when the reservoir water is of poor quality.
+
+In other business, the board approved a contract to replace six kilometers of aging cast-iron pipe in the older neighborhoods north of the river. The pipes were installed in the 1920s and have broken more than forty times in the last decade. The replacement work will begin in September and will close some streets for several weeks at a time.
+
+A small program in Go shows one way to keep a running average of daily reservoir readings without storing every value:
+
+package main
+
+import "fmt"
+
+type RunningMean struct {
+	count int
+	mean  float64
+}
+
+func (r *RunningMean) Add(x float64) {
+	r.count++
+	r.mean += (x - r.mean) / float64(r.count)
+}
+
+func main() {
+	readings := []float64{63.1, 62.8, 62.5, 62.4, 62.0}
+	var m RunningMean
+	for _, v := range readings {
+		m.Add(v)
+		fmt.Printf("after %d readings: mean %.2f\n", m.count, m.mean)
+	}
+}
+
+The update rule changes the mean by a fraction of the difference between the new value and the old mean. It never needs the sum of all the values, so it does not overflow, and it loses less precision than the naive method when the values are large and the differences are small.
+
+<start_of_turn>user
+My bicycle chain keeps slipping when I pedal hard uphill. What could be wrong?<end_of_turn>
+<start_of_turn>model
+A chain that slips under load usually has one of a few causes:
+
+1. **A worn chain.** Chains stretch as the pins and rollers wear. A chain checker tool, or a ruler, will show if the chain has stretched more than about half a percent. A worn chain no longer sits correctly on the teeth.
+2. **Worn cassette or chainring teeth.** If the chain has been worn for a long time, it also wears the teeth into a hooked shape. A new chain on a worn cassette often slips, so you may need to replace both.
+3. **Gear adjustment.** If the rear derailleur cable has stretched, the chain may sit between two cogs. Turn the barrel adjuster a quarter turn at a time until the shifting is clean.
+4. **A stiff link.** Turn the cranks backward slowly and watch the chain as it passes through the derailleur. A link that does not bend freely will jump. Work it gently side to side, and add a little lubricant.
+
+Start with the chain check, because it is the most common cause and the easiest to measure.<end_of_turn>
+<start_of_turn>user
+The chain checker says it is worn. Should I replace the cassette too?<end_of_turn>
+<start_of_turn>model
+Replace the chain first and test the bicycle on the same hill. If the new chain still slips in the gears you use most, the cassette is also worn and you should replace it. If the chain was only slightly over the limit, the old cassette is often still good.<end_of_turn>
+
+Rivers have always been measured in two ways: by the people who need the water and by the people who study it. A farmer judges the river by whether the ditch is full. A hydrologist judges it by the flow at a gauge, in cubic meters per second, averaged and compared with records that go back a hundred years. The two measures rarely disagree about a flood or a drought, but they often disagree about an ordinary year. An ordinary year on paper can still be a hard year in the field, if the water comes at the wrong time.
