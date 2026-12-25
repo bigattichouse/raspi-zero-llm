@@ -2,6 +2,8 @@
 
 Can deliberately approximate math ("fast and close enough", in the spirit of Quake III's fast inverse square root) run a language model faster on modest hardware without changing what it says? This repository tests that idea on three models with a standalone C inference engine whose every math function is a switch.
 
+**Summary of the final result: [docs/summary.md](docs/summary.md).**
+
 **Short answer:** yes for the transcendental functions (rsqrt, reciprocal, exp, GELU/SiLU, sin/cos): a bundle of approximations is indistinguishable from exact on every model tested, and cuts the time of those functions 2.2x on a CPU without SIMD. For multiplication, the Quake idea (a cheap seed plus correction steps) works numerically, but on real CPUs and GPUs the hardware's own instructions, or an exact table identity, win.
 
 ## Findings
