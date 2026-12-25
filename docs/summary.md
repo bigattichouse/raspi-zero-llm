@@ -38,7 +38,55 @@ On small machines (memory from file sizes; speed estimated, not yet measured on 
 6. **Quake's visibility tricks fail in high dimensions.** Exact culling bounds skip nothing; approximate vocabulary culling gives about 2x decode on Gemma at a quality cost ([vocab_culling.md](vocab_culling.md), [attention_lod.md](attention_lod.md)).
 7. **"Close enough" depends on the operation, not the model size**, and simple 4-bit is too crude for models of 1.7B and smaller (2 to 8 points) ([before_after.md](before_after.md)).
 
-Every technique, its game of origin, and its effect: [engine_tricks.md](engine_tricks.md). Sources: [references.md](references.md).
+The full catalogue of game-engine techniques considered (26, with sources): [engine_tricks.md](engine_tricks.md). Sources for every method: [references.md](references.md).
+
+## Every technique, its origin, and its effect on the final model
+
+"In the final stack" means part of the potato configuration that measured within noise on the task benchmarks.
+
+### In the final stack
+
+| Technique | Came from | What we did in the LLM | Effect on the final model |
+| --- | --- | --- | --- |
+| Fast inverse square root (magic-constant seed + Newton step) | Quake III Arena (1999) | rsqrt in every RMSNorm: a seed, then a Newton step; the final form uses a small table seed instead of the magic constant | The raw seed alone was too crude (KL 0.04, top-1 92 %). Seed + 1 step: KL 8e-5. Table seed + 1 step: at the noise floor. |
+| Lookup tables instead of math | Doom / Wolfenstein era (precomputed sine and tangent tables) | exp from an 8-entry table + cubic; rsqrt and reciprocal from 256-entry seed tables | At the noise floor on all three models; part of the 2.2x speed-up of the math functions on CPUs without SIMD. |
+| Exact every 16 pixels, interpolate between | Quake (perspective-correct texture mapping) | GELU / SiLU from a 1,024-segment interpolation table | First version KL 4e-8 to 1e-7; with the bias removed 1.2e-9 to 8.8e-9 (noise floor). |
+| Coefficients on a coarse grid, interpolated | Halo 3 (spherical-harmonic lightmaps, irradiance volumes) | The same interpolation-table idea, used to test biased against scattered error | Showed that bias matters more than size: removing it cut KL 12x to 36x. This shaped the final tables. |
+| Fixed-point math | Doom, Quake (integer arithmetic on 1990s CPUs) | int8 weights and int8 activations (W8A8), integer dot products | 3.8x smaller than fp32; at most 0.6 accuracy points on ARC-Easy / HellaSwag. The largest single gain. |
+| Cheaper detail for distant objects | Quake (distant models), mipmapping (1983), Comanche (Voxel Space) | Keys and values older than 128 tokens stored as int8 | KL about 2e-4; old KV takes half the memory of fp16. Recent context needs full precision: int8 for all context cost 6x to 60x more. |
+| Zero overdraw (never shade a hidden pixel) | Quake (edge list / span buffer) | Skip attention terms below e^-12 of the maximum | 22 % to 36 % of attention exp and value work skipped at KL about 1e-6. |
+
+### Works, but optional (a trade-off)
+
+| Technique | Came from | What we did | Effect |
+| --- | --- | --- | --- |
+| Visibility sets (BSP + PVS) | Doom (BSP tree), Quake (potentially visible set) | Score only the most promising 20 % to 30 % of vocabulary clusters in the LM head | Gemma decode 1.7x to 1.9x faster, but greedy outputs drift. Not worth it on Qwen3 (its LM head is a smaller share of the model). |
+| Detail set by an error metric | Unreal Engine 5 (Nanite) | The error budget: damage adds up, so precision can be chosen per part | Predicted the full stack's KL within 6 % on three models. Mixed 4/8-bit on Qwen3-1.7B reached only 1.014x the parameters of Q8: simple 4-bit formats are too crude at this size. |
+
+### Built, speed not yet proven
+
+| Technique | Came from | What we did | Effect |
+| --- | --- | --- | --- |
+| Cheap estimate, corrected | DLSS / temporal upscaling, ray-tracing denoisers | Draft and verify: Qwen3-0.6B proposes tokens, Qwen3-1.7B checks them in one pass | Output bit-identical to the large model alone. Estimated 1.5x on bandwidth-bound hardware; slower on the compute-bound x86 kernel. Needs a Pi to confirm. |
+
+### Tested and failed, or rejected
+
+| Technique | Came from | What we tried | Why it failed |
+| --- | --- | --- | --- |
+| Hierarchical Z / cluster culling (skip whole blocks by a bound) | Greene et al. 1993; Assassin's Creed Unity (GPU cluster culling) | Exact bounds on vocabulary clusters and on 64-key attention blocks | In 128 to 640 dimensions the bounds are always too loose: 0 % of attention skippable, 98.5 % of the vocabulary still scored. |
+| Raycasting (start from the output, march only along the ray) | Wolfenstein 3D | Query-as-ray search over keys and vocabulary | The same high-dimensional problem as the bounds: the idea transfers, exact skipping does not. |
+| A low-resolution version first | Mipmapping | Low-rank "coarse logits" to pre-select vocabulary | The LM head has no dominant directions: top-1 only 57 %. |
+| Bit-level exponential | Schraudolph 1999 (a neural-network paper, not a game) | exp written straight into the float bits | Too crude (KL 8e-4); replaced by the table + cubic. |
+| Log-domain multiply + correction steps | The Quake "seed + Newton step" idea, applied to multiplication | Every multiply in the model via Mitchell / the iterative log multiplier | Quality fine at 3 steps (KL 3e-6), but slower than hardware multipliers everywhere tested: a technique for silicon. |
+| Baking (precompute what does not change) | Quake (lightmaps), Half-Life 2 (radiosity normal mapping) | Precompute layer-0 projections for every token | Rejected on paper: saves about 1.4 % of compute for 1.6 GB of memory, the wrong trade on a Pi. |
+
+### Not from a game, but it won on the CPU with no multiplier
+
+| Technique | Came from | Effect |
+| --- | --- | --- |
+| Quarter-square multiplication tables | Mathematical tables of 1690 to 1820, used again on 8-bit computers | Exact, and 2.8x faster than software multiply on an ATtiny85; for hardware without a multiplier. |
+
+**In one line:** the winners were Doom and Quake's fixed point, lookup tables, interpolation, cheaper detail for distant objects, and zero overdraw: together, a model 3.8x smaller with no measurable accuracy loss. Quake's visibility tricks gave speed only at a quality cost, or failed in high dimensions. The famous fast inverse square root survives, as a table seed with one Newton step, and on its own it speeds up only a small part of the model.
 
 ## Open
 
