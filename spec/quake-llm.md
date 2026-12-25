@@ -274,3 +274,7 @@ Qwen3-1.7B, q8_0 base, one part at q4_0 at a time (embedding, 28 layers, 7 matri
 Greedy curve (q4_0): 1.2x at KL 0.033, 1.3x at 0.055, 1.5x at 0.106.
 Better 4-bit formats, all weights (KL / top-1): q4_0 0.218 / 80.9 %, q4s (searched scale) 0.206 / 82.4 %, q4_1 (asymmetric, 5 bits) 0.350 / 76.4 %, NF4 (QLoRA codebook, Dettmers et al. 2023) 0.158 / 83.0 %. Predictions (q4s 1.5-2x better, q4_1 2-3x better) failed; NF4 (1.3-2x) held at the low end (1.4x).
 Conclusion: for models of 1.7B and smaller, simple block 4-bit formats cannot give 1.5x the parameters of q8_0 near the noise floor; importance-weighted methods would be next.
+
+## 22. Before and after by machine and format (E21b, E23, 2026-12-25)
+
+Task accuracy (500 ARC-Easy / 500 HellaSwag) for q8_0, q4_0, nf4 weights on three models: q8_0 within noise everywhere (<= 0.6 points); q4_0 -1.2 to -6.8; nf4 0.0 to -7.8 (better than q4_0 on Qwen3, worse on Gemma ARC). Table by machine (Pi Zero, Pi 3B, Pi 400) and starting format (fp16, q8_0, nf4): docs/before_after.md. Speeds in it are estimates. The Qwen3-1.7B mix run was dropped (its KL, 3.2e-3, is known from E22).
