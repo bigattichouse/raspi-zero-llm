@@ -64,6 +64,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - E20: Taguchi L27 over the potato settings (`experiments/e20/`), Pareto fronts, and confirmation that the additive error budget predicts the full potato stack within 6 % on three models.
 
+- `q3lm --score`, `tools/make_tasks.py`, `tools/task_eval.py`: task benchmark (E21). The potato stack changes ARC-Easy and HellaSwag accuracy by 0 to 0.6 points on three models; all intervals include zero. `docs/tasks.md`.
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.

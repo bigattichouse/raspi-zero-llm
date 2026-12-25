@@ -1032,6 +1032,41 @@ static void run_gen(const char *prompts_path, const char *ref_gen_path, int make
     if (go) fclose(go);
 }
 
+/* ---------- --score: log-likelihood of continuations (task benchmarks) ---------- */
+/* Each line: context ids, "|", continuation ids. Prints "sum_logprob n_tokens"
+ * for each line. The log-softmax is exact; every factor applies to the forward. */
+static void run_score(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) { perror(path); exit(1); }
+    static char line[1 << 16];
+    static int tok[MAXCTX];
+    float *logits = falloc((size_t)LM_CHUNK * V), *lp = falloc(V);
+    while (fgets(line, sizeof line, f)) {
+        char *bar = strchr(line, '|');
+        if (!bar) continue;
+        *bar = 0;
+        int nc = 0, nt = 0;
+        for (char *p = strtok(line, " \n"); p; p = strtok(NULL, " \n")) if (nc < MAXCTX) tok[nc++] = atoi(p);
+        nt = nc;
+        for (char *p = strtok(bar + 1, " \n"); p; p = strtok(NULL, " \n")) if (nt < MAXCTX) tok[nt++] = atoi(p);
+        if (nc < 1 || nt <= nc || nt > W.cap) { printf("nan 0\n"); continue; }
+        forward(tok, nt, 0);
+        double sum = 0;
+        for (int t0 = nc - 1; t0 < nt - 1; t0 += LM_CHUNK) {
+            int n = nt - 1 - t0 < LM_CHUNK ? nt - 1 - t0 : LM_CHUNK;
+            lm_head(logits, W.h + (size_t)t0 * D, n);
+            for (int i = 0; i < n; i++) {
+                int am;
+                log_softmax(logits + (size_t)i * V, lp, &am);
+                sum += lp[tok[t0 + i + 1]];
+            }
+        }
+        printf("%.6f %d\n", sum, nt - nc);
+        fflush(stdout);
+    }
+    fclose(f);
+}
+
 /* ---------- output ---------- */
 
 static void print_json(const metrics_t *m, int T, int threads) {
@@ -1120,7 +1155,7 @@ int main(int argc, char **argv) {
     }
     const char *model = "../model/gemma-3-270M-it", *eval = "data/eval.ids",
                *prompts = "data/prompts.ids", *refp = "data/ref", *metric = NULL,
-               *dump = NULL, *capdir = NULL, *gen_out = NULL;
+               *dump = NULL, *capdir = NULL, *gen_out = NULL, *score = NULL;
     int make_ref = 0, gen = 0, threads = 1, maxtok = 0, dump_stride = 1;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
@@ -1138,6 +1173,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--all")) metric = NULL;
         else if (!strcmp(a, "--dump-logits")) { dump = NEXT; dump_stride = atoi(NEXT); }
         else if (!strcmp(a, "--capture")) capdir = NEXT;
+        else if (!strcmp(a, "--score")) score = NEXT;
         else { usage(); return 2; }
 #undef NEXT
     }
@@ -1182,6 +1218,11 @@ int main(int argc, char **argv) {
         load_clusters(ev ? ev : cp);
     }
 
+    if (score) {
+        work_alloc(1024);
+        run_score(score);
+        return 0;
+    }
     metrics_t mt = {0};
     char path[1024], gpath[1024];
     snprintf(path, sizeof path, "%s.lp32", refp);

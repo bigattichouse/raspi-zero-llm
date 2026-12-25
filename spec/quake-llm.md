@@ -263,3 +263,7 @@ Qwen3-0.6B as draft for Qwen3-1.7B (same tokenizer). Acceptance alpha: 0.674 on 
 - Taguchi L27 (experiments/e20/potato.tgu): wq, aq, lmcull, kvq, attcull, math (exact / hybrid / crude) on Gemma 3 270M and Qwen3-0.6B. Quality main effects (log10 top-1 disagreement): wq > math > aq ~ lmcull > kvq ~ attcull on both. Cost main effects are aliased (multiplicative bytes; two-factor interactions alias in L27); cost is computed exactly. Pareto knee: Q8_0 weights.
 - Confirmation of the additive error budget on the full stack (q8_0, q8b32, kvq q8old, attcull t12, hybrid math): predicted / measured KL 7.24e-3 / 7.10e-3 (Gemma), 3.44e-3 / 3.43e-3 (Qwen3-0.6B), 3.56e-3 / 3.35e-3 (Qwen3-1.7B): ratio 0.94 to 1.00.
 - LM-head culling at 30 % on Qwen3: captured mass 95.4 % to 97.1 %, 0/5 generations; not worth it there.
+
+## 20. Task accuracy (E21, 2026-12-24)
+
+q3lm --score (summed log-likelihood of continuations). 500 ARC-Easy (acc) and 500 HellaSwag (acc_norm) questions, seed 7. Potato stack (q8_0, q8b32, kvq q8old, attcull t12, hybrid math) against exact: changes +0.0 / -0.4 (Gemma 3 270M), -0.4 / -0.6 (Qwen3-0.6B), -0.6 / +0.0 (Qwen3-1.7B) points; every 95 % bootstrap interval includes zero; same answer on 95 % to 98 % of questions. See docs/tasks.md.
