@@ -1,0 +1,3 @@
+run_id,wq,aq,kvq,attcull,rsqrt,rcp,exp,silu,trig,lmcull
+1,q8_0,q8b32,q8old,t12,tab1,tab1,tab8p3,lin1024u,poly_hi,off
+2,q8_0,q8b32,q8old,t12,tab1,tab1,tab8p3,lin1024u,poly_hi,b30

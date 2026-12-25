@@ -257,3 +257,9 @@ Factors attcull (off, t20, t16, t12, t8, t4: drop keys with score < max - T) and
 
 Qwen3-0.6B as draft for Qwen3-1.7B (same tokenizer). Acceptance alpha: 0.674 on the eval text, 0.827 on the target's own greedy answers. Bandwidth-bound speedup estimate E*B_t/(B_t + K*B_d) with Q8_0 sizes: 1.26x (K=2) and 1.51x (K=3). Prompt lookup accepts 1.6 % to 9.7 % of positions on the eval text. Prediction (alpha 0.7-0.8, 1.2x-1.4x): alpha slightly lower on the eval text, speedup inside the range. See docs/speculative.md.
 - E19b, implemented in pi/q3pi.c (--draft, --k; matmul_n reads each weight row once for K+1 positions): outputs bit-identical to the model alone (K = 2, 3, 4; 1 and 8 threads); accepted 1.93 per step at K = 3. Decode slower on x86: 5.40 -> 3.70 tok/s (1 thread), 14.73 -> 12.24 (8 threads). The q3pi int8 kernel is compute-bound; the gain needs a SIMD int8 dot product that makes memory the limit.
+
+## 19. The whole potato stack (E20, 2026-12-24)
+
+- Taguchi L27 (experiments/e20/potato.tgu): wq, aq, lmcull, kvq, attcull, math (exact / hybrid / crude) on Gemma 3 270M and Qwen3-0.6B. Quality main effects (log10 top-1 disagreement): wq > math > aq ~ lmcull > kvq ~ attcull on both. Cost main effects are aliased (multiplicative bytes; two-factor interactions alias in L27); cost is computed exactly. Pareto knee: Q8_0 weights.
+- Confirmation of the additive error budget on the full stack (q8_0, q8b32, kvq q8old, attcull t12, hybrid math): predicted / measured KL 7.24e-3 / 7.10e-3 (Gemma), 3.44e-3 / 3.43e-3 (Qwen3-0.6B), 3.56e-3 / 3.35e-3 (Qwen3-1.7B): ratio 0.94 to 1.00.
+- LM-head culling at 30 % on Qwen3: captured mass 95.4 % to 97.1 %, 0/5 generations; not worth it there.

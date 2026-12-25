@@ -62,6 +62,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - q3pi: SIMD int8 dot product (AVX2, ARM sdot, NEON, scalar; exact) and a batched LM head in the verify step. Static builds: `q3pi-armv6` (Pi Zero), `q3pi-aarch64` (A72: Pi 4 / 400), `q3pi-aarch64-dotprod` (A76: Pi 5).
 
+- E20: Taguchi L27 over the potato settings (`experiments/e20/`), Pareto fronts, and confirmation that the additive error budget predicts the full potato stack within 6 % on three models.
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.

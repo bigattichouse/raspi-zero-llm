@@ -47,3 +47,30 @@ The quarter-square method needs int8 activations as well as int8 weights (W8A8).
 - **The KL of W8A8 is about the sum of its parts**, as for the math approximations.
 - **The free math bundle adds nothing measurable on top of W8A8.**
 - Block-32 W8A8 is what the ggml CPU backend does for Q8_0 weights. So a multiplier-less CPU can run W8A8 with exact quarter-square block dot products (one scale multiply for each 32 MACs) and the free math bundle, at the quality of llama.cpp Q8_0 on a CPU.
+
+## The whole potato stack (E20)
+
+**The error budget predicts the full stack.** The potato configuration is Q8_0 weights, block-32 int8 activations, int8 keys and values for context older than 128 tokens, attention culling at max − 12, and the hybrid table math, with the full LM head. Its KL, predicted by adding the single-factor results (E12, E13, E17, E18) before the run, and measured:
+
+| Model | Predicted KL | Measured KL | Measured / predicted | Top-1 | Generations identical |
+| --- | --- | --- | --- | --- | --- |
+| Gemma 3 270M | 7.24e-3 | 7.10e-3 | 0.98 | 96.5 % | 3/5 |
+| Qwen3-0.6B | 3.44e-3 | 3.43e-3 | 1.00 | 96.7 % | 3/5 |
+| Qwen3-1.7B | 3.56e-3 | 3.35e-3 | 0.94 | 97.8 % | 4/5 |
+
+With LM-head culling at 30 % added, top-1 is 96.3 % (Gemma), 94.5 % (Qwen3-0.6B), 95.9 % (Qwen3-1.7B), and the scored set holds 99.6 %, 95.4 %, 97.1 % of the probability mass. Culling pays on Gemma (its LM head is 62 % of the weights) but not on Qwen3 (24 % to 28 %, and its clusters rank worse); greedy outputs diverge on most prompts.
+
+### Taguchi L27 over the potato settings
+
+Six factors (weights f32 / q8_0 / q4_0; activations f32 / q8b32 / q8row; LM-head culling off / 30 % / 20 %; KV off / int8 old / int8 all; attention culling off / T = 12 / T = 8; math exact / hybrid / crude) in 27 runs on Gemma 3 270M and Qwen3-0.6B (`experiments/e20/`). Quality: log10 of the top-1 disagreement rate. Cost: bytes read per decode token at the end of the 1.8k-token text, from the configuration and the measured attention-drop share.
+
+- Main effects on quality, largest first: weights (q4_0), math (crude level), activations (per-row scale), LM-head culling, KV format, attention culling; the same order on both models.
+- The main effects on cost are not reliable: bytes are multiplicative (weight format × culled share), and in an L27 two-factor interactions alias onto other columns, which gives the `math` column a false cost effect. Cost is computed exactly instead.
+- Pareto front (bytes against top-1): the knee is Q8_0 weights on both models. q4_0 falls to 64 % to 74 % top-1; f32 costs 2x to 4x the bytes for the last 2 % of top-1.
+
+| Model | Bytes / token | Top-1 | Configuration on the front |
+| --- | --- | --- | --- |
+| Gemma 3 270M | 151 MB | 96.9 % | q8_0, cull 20 %, KV int8, attention T = 12 |
+| Gemma 3 270M | 312 MB | 97.7 % (4/5) | q8_0, hybrid math |
+| Qwen3-0.6B | 740 MB | 96.7 % (3/5) | q8_0, q8b32, KV int8 old, attention T = 12, hybrid math |
+| Qwen3-0.6B | 1,044 MB | 97.8 % (5/5) | q8_0, hybrid math |
