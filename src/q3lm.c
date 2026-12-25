@@ -165,13 +165,58 @@ static void fake_quant(float *w, size_t n, int fmt) {
             float d = amax / 127.0f, id = d ? 1.0f / d : 0.0f;
             float dh = fp16_to_f32(f32_to_fp16(d));
             for (int i = 0; i < 32; i++) x[i] = (float)(int)roundf(x[i] * id) * dh;
-        } else {
+        } else if (fmt == WQ_Q4_0) {
             float d = mx / -8.0f, id = d ? 1.0f / d : 0.0f;
             float dh = fp16_to_f32(f32_to_fp16(d));
             for (int i = 0; i < 32; i++) {
                 int q = (int)(x[i] * id + 8.5f);
                 q = q > 15 ? 15 : q;
                 x[i] = (float)(q - 8) * dh;
+            }
+        } else if (fmt == WQ_Q4S) {
+            /* q4_0 storage (signed 4-bit codes -8..7, one fp16 scale), but the scale is
+             * searched: d = amax / k for k in 6.0 .. 9.0, keep the least squared error. */
+            float best_d = 0, best_e = INFINITY;
+            for (int ks = 0; ks <= 30; ks++) {
+                float k = 6.0f + 0.1f * ks, d = amax / k;
+                if (d == 0) break;
+                float dh = fp16_to_f32(f32_to_fp16(d)), e = 0;
+                for (int i = 0; i < 32; i++) {
+                    int q = (int)lrintf(x[i] / dh);
+                    q = q < -8 ? -8 : (q > 7 ? 7 : q);
+                    float r = x[i] - q * dh;
+                    e += r * r;
+                }
+                if (e < best_e) { best_e = e; best_d = dh; }
+            }
+            for (int i = 0; i < 32; i++) {
+                int q = best_d ? (int)lrintf(x[i] / best_d) : 0;
+                q = q < -8 ? -8 : (q > 7 ? 7 : q);
+                x[i] = q * best_d;
+            }
+        } else if (fmt == WQ_NF4) {
+            /* NF4 (QLoRA): 16 levels at normal quantiles (bitsandbytes get_4bit_type("nf4")),
+             * one fp16 absmax scale per 32 weights: 4.5 bits per weight. */
+            static const float NF4[16] = {-1.0f, -0.6961928009986877f, -0.5250730514526367f, -0.39491748809814453f,
+                -0.28444138169288635f, -0.18477343022823334f, -0.09105003625154495f, 0.0f, 0.07958029955625534f,
+                0.16093020141124725f, 0.24611230194568634f, 0.33791524171829224f, 0.44070982933044434f,
+                0.5626170039176941f, 0.7229568362236023f, 1.0f};
+            float dh = fp16_to_f32(f32_to_fp16(amax));
+            for (int i = 0; i < 32; i++) {
+                float v = dh ? x[i] / dh : 0.0f;
+                int b = 0;
+                for (int k = 1; k < 16; k++) if (fabsf(NF4[k] - v) < fabsf(NF4[b] - v)) b = k;
+                x[i] = NF4[b] * dh;
+            }
+        } else {
+            /* q4_1: asymmetric, codes 0..15, one fp16 scale and one fp16 minimum (5 bits/weight) */
+            float lo = x[0], hi = x[0];
+            for (int i = 1; i < 32; i++) { lo = fminf(lo, x[i]); hi = fmaxf(hi, x[i]); }
+            float d = (hi - lo) / 15.0f, dh = fp16_to_f32(f32_to_fp16(d)), mh = fp16_to_f32(f32_to_fp16(lo));
+            for (int i = 0; i < 32; i++) {
+                int q = dh ? (int)lrintf((x[i] - mh) / dh) : 0;
+                q = q < 0 ? 0 : (q > 15 ? 15 : q);
+                x[i] = mh + q * dh;
             }
         }
     }
@@ -219,7 +264,7 @@ static float *load_f32(const char *name, size_t n, int plus_one) {
         int fmt = wq_for(name);
         if (fmt != WQ_F32) fake_quant(dst, n, fmt);
         /* ggml storage: q8_0 34 bytes and q4_0 18 bytes for each 32 weights; f32 32 bits */
-        g_wbits += (double)n * (fmt == WQ_Q8_0 ? 8.5 : fmt == WQ_Q4_0 ? 4.5 : 32.0);
+        g_wbits += (double)n * (fmt == WQ_Q8_0 ? 8.5 : (fmt == WQ_Q4_0 || fmt == WQ_Q4S || fmt == WQ_NF4) ? 4.5 : fmt == WQ_Q4_1 ? 5.0 : 32.0);
         g_wcount += (double)n;
     }
     return dst;

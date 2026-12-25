@@ -35,7 +35,7 @@ enum { EXP_EXACT, EXP_SCHRAUDOLPH, EXP_POLY3, EXP_POLY5, EXP_TAB8P3, EXP_TAB64P2
 enum { GELU_EXACT, GELU_PADE3, GELU_PADE7, GELU_SIGEXP, GELU_F16TAB, GELU_LIN256, GELU_LIN1024, GELU_LIN256U, GELU_LIN1024U };
 enum { TRIG_EXACT, TRIG_POLY_HI, TRIG_POLY_LO };
 enum { SIMD_SCALAR, SIMD_AVX2 };
-enum { WQ_F32, WQ_Q8_0, WQ_Q4_0 };   /* weight format; not a math function */
+enum { WQ_F32, WQ_Q8_0, WQ_Q4_0, WQ_Q4S, WQ_Q4_1, WQ_NF4 };   /* weight format; not a math function */
 /* mul: exact = OpenBLAS (reference); custom = the q3 kernel with exact multiply
  * (checks the kernel); mitchell, lmul = approximate multiply in the q3 kernel. */
 enum { MUL_EXACT, MUL_CUSTOM, MUL_MITCHELL, MUL_LMUL, MUL_ILM1, MUL_ILM2, MUL_ILM3 };
@@ -65,7 +65,7 @@ static const char *const Q3_LEVELS[F_COUNT][10] = {
     {"exact", "pade3", "pade7", "sigexp", "f16tab", "lin256", "lin1024", "lin256u", "lin1024u", NULL},
     {"exact", "poly_hi", "poly_lo", NULL},
     {"scalar", "avx2", NULL},
-    {"f32", "q8_0", "q4_0", NULL},
+    {"f32", "q8_0", "q4_0", "q4s", "q4_1", "nf4", NULL},
     {"exact", "custom", "mitchell", "lmul", "ilm1", "ilm2", "ilm3", NULL},
     {"exact", "sigexp", "pade7", "f16tab", "pade3", "lin256", "lin1024", "lin256u", "lin1024u", NULL},
     {"f32", "q8b32", "q8row", NULL},

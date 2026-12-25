@@ -13,6 +13,7 @@ Each method this project implements or compares against, with its source. Game-e
 | fp16 lookup table for GELU | gelu level f16tab | the ggml CPU backend (GGML_GELU_FP16) in [llama.cpp](https://github.com/ggml-org/llama.cpp) |
 | Q8_0 / Q4_0 block quantization | weight levels q8_0, q4_0; activation level q8b32 | the ggml block formats in [llama.cpp](https://github.com/ggml-org/llama.cpp) |
 | Design of experiments (Morris, Sobol, Taguchi) | E3 screen | [robust](https://github.com/bigattichouse/robust) |
+| NF4 (4-bit NormalFloat) codebook | weight level nf4 (E22) | Dettmers, Pagnoni, Holtzman, Zettlemoyer, "QLoRA: Efficient Finetuning of Quantized LLMs", [arXiv 2305.14314](https://arxiv.org/abs/2305.14314); values from [bitsandbytes](https://github.com/bitsandbytes-foundation/bitsandbytes) `get_4bit_type("nf4")` |
 | Speculative decoding (draft and verify) | E19, `pi/q3pi.c --draft` | Leviathan, Kalman, Matias, "Fast Inference from Transformers via Speculative Decoding", ICML 2023, [arXiv 2211.17192](https://arxiv.org/abs/2211.17192); Chen et al., "Accelerating Large Language Model Decoding with Speculative Sampling", [arXiv 2302.01318](https://arxiv.org/abs/2302.01318) |
 | Prompt lookup decoding | E19 (n-gram draft) | Saxena, [prompt-lookup-decoding](https://github.com/apoorvumang/prompt-lookup-decoding) (2023) |
 | KV-cache quantization | E18 comparison | Liu et al., "KIVI: A Tuning-Free Asymmetric 2bit Quantization for KV Cache", ICML 2024, [arXiv 2402.02750](https://arxiv.org/abs/2402.02750) |

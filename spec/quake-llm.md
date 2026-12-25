@@ -267,3 +267,10 @@ Qwen3-0.6B as draft for Qwen3-1.7B (same tokenizer). Acceptance alpha: 0.674 on 
 ## 20. Task accuracy (E21, 2026-12-24)
 
 q3lm --score (summed log-likelihood of continuations). 500 ARC-Easy (acc) and 500 HellaSwag (acc_norm) questions, seed 7. Potato stack (q8_0, q8b32, kvq q8old, attcull t12, hybrid math) against exact: changes +0.0 / -0.4 (Gemma 3 270M), -0.4 / -0.6 (Qwen3-0.6B), -0.6 / +0.0 (Qwen3-1.7B) points; every 95 % bootstrap interval includes zero; same answer on 95 % to 98 % of questions. See docs/tasks.md.
+
+## 21. Mixed 4/8-bit from the error budget (E22, 2026-12-24)
+
+Qwen3-1.7B, q8_0 base, one part at q4_0 at a time (embedding, 28 layers, 7 matrix types): every layer adds KL 1.6e-3 to 2.6e-2 (layers 21-26 cheapest; layers 2, 27 and the embedding most expensive per bit). Under a KL budget of 4e-3 only layer 24 fits: 1.014x the parameters of q8_0. Prediction (40-60 % of weights at 4-bit, 1.25-1.4x) failed. The error budget itself held: confirmation KL 3.18e-3 against 3.18e-3 predicted; the additive model predicts 0.201 for all parts at q4_0 (measured 0.218).
+Greedy curve (q4_0): 1.2x at KL 0.033, 1.3x at 0.055, 1.5x at 0.106.
+Better 4-bit formats, all weights (KL / top-1): q4_0 0.218 / 80.9 %, q4s (searched scale) 0.206 / 82.4 %, q4_1 (asymmetric, 5 bits) 0.350 / 76.4 %, NF4 (QLoRA codebook, Dettmers et al. 2023) 0.158 / 83.0 %. Predictions (q4s 1.5-2x better, q4_1 2-3x better) failed; NF4 (1.3-2x) held at the low end (1.4x).
+Conclusion: for models of 1.7B and smaller, simple block 4-bit formats cannot give 1.5x the parameters of q8_0 near the noise floor; importance-weighted methods would be next.
