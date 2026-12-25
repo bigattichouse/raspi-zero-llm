@@ -1,0 +1,11 @@
+[1] {'run_id': '1', 'wq': 'f32', 'aq': 'f32', 'lmcull': 'off', 'kvq': 'off', 'attcull': 'off', 'math': 'exact'} -> top1 1.0000 MB/token 2794.7
+[2] {'run_id': '2', 'wq': 'f32', 'aq': 'f32', 'lmcull': 'b30', 'kvq': 'q8old', 'attcull': 't8', 'math': 'hybrid'} -> top1 0.9517 MB/token 2030.9
+[3] {'run_id': '3', 'wq': 'f32', 'aq': 'f32', 'lmcull': 'b20', 'kvq': 'q8all', 'attcull': 't12', 'math': 'crude'} -> top1 0.7528 MB/token 1979.0
+[4] {'run_id': '4', 'wq': 'f32', 'aq': 'q8b32', 'lmcull': 'off', 'kvq': 'q8old', 'attcull': 't12', 'math': 'exact'} -> top1 0.9727 MB/token 2490.7
+[5] {'run_id': '5', 'wq': 'f32', 'aq': 'q8b32', 'lmcull': 'b30', 'kvq': 'q8all', 'attcull': 'off', 'math': 'hybrid'} -> top1 0.9187 MB/token 2061.6
+[6] {'run_id': '6', 'wq': 'f32', 'aq': 'q8b32', 'lmcull': 'b20', 'kvq': 'off', 'attcull': 't8', 'math': 'crude'} -> top1 0.7506 MB/token 2136.9
+[7] {'run_id': '7', 'wq': 'f32', 'aq': 'q8row', 'lmcull': 'off', 'kvq': 'q8all', 'attcull': 't8', 'math': 'exact'} -> top1 0.8869 MB/token 2449.3
+[8] {'run_id': '8', 'wq': 'f32', 'aq': 'q8row', 'lmcull': 'b30', 'kvq': 'off', 'attcull': 't12', 'math': 'hybrid'} -> top1 0.8892 MB/token 2288.8
+[9] {'run_id': '9', 'wq': 'f32', 'aq': 'q8row', 'lmcull': 'b20', 'kvq': 'q8old', 'attcull': 'off', 'math': 'crude'} -> top1 0.7489 MB/token 2021.0
+[10] {'run_id': '10', 'wq': 'q8_0', 'aq': 'f32', 'lmcull': 'off', 'kvq': 'off', 'attcull': 'off', 'math': 'hybrid'} -> top1 0.9784 MB/token 1044.0
+[11] {'run_id': '11', 'wq': 'q8_0', 'aq': 'f32', 'lmcull': 'b30', 'kvq': 'q8old', 'attcull': 't8', 'math': 'crude'} -> top1 0.7585 MB/token 600.1

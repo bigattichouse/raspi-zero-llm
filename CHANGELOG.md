@@ -60,6 +60,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `pi/q3pi.c --draft --k`: lossless draft and verify (two models in one process, batched verify with one read of each weight row). Output identical to the model alone; slower on x86 because the int8 kernel is compute-bound.
 - `docs/references.md`: sources for speculative decoding, prompt lookup, KIVI, the Gemma 3 report, quarter squares, AVR MUL timing, Pi bandwidth, and the tools.
 
+- q3pi: SIMD int8 dot product (AVX2, ARM sdot, NEON, scalar; exact) and a batched LM head in the verify step. Static builds: `q3pi-armv6` (Pi Zero), `q3pi-aarch64` (A72: Pi 4 / 400), `q3pi-aarch64-dotprod` (A76: Pi 5).
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.

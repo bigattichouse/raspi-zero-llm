@@ -32,4 +32,6 @@ Prompt lookup on the eval text (propose the token that followed the latest earli
 
 Greedy draft and verify is lossless: the outputs are bit-for-bit the same as the model alone. It is slower here because the q3pi int8 kernel is compute-bound, not bandwidth-bound: checking 4 positions costs about 4 times the arithmetic, and the single read of the weights saves little. The 1.5x estimate needs a kernel where memory is the limit, which means an efficient SIMD int8 dot product (NEON on the Pi 4 / 400; the `sdot` instruction on the Pi 5). Cheap arithmetic is the condition for this gain.
 
+Two fixes followed: a SIMD int8 dot product (`dot32_i8`: AVX2 `maddubs`, ARM `sdot`, NEON `vmull`/`vpadal`, scalar; exact, so outputs stay bit-identical), measured 1.1x to 1.4x faster than the scalar build in interleaved runs; and a batched LM head in the verify step (before the fix, the check read the LM head once for each of the K + 1 positions). After both, timings on this shared machine were too noisy to decide (the same run measured 2.5 and 4.3 tok/s), so the speed of draft and verify is open until a quiet machine or a Pi.
+
 Data: `experiments/e19_spec_qwen.json`; tool: `tools/spec_decode.py`.

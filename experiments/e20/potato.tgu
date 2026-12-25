@@ -1,0 +1,16 @@
+# E20: the potato settings as a Taguchi array.
+#
+# Six three-level factors; L27 gives main effects in 27 runs (729 for the full
+# factorial). math is expanded by experiments/e20/run.py into the engine factors:
+#   exact  = all math exact
+#   hybrid = rsqrt tab1, rcp tab1, exp tab8p3, gelu/silu lin1024u, trig poly_hi
+#   crude  = rsqrt quake0, rcp seed0, exp schraudolph, gelu/silu pade3, trig poly_lo
+factors:
+  wq: f32, q8_0, q4_0
+  aq: f32, q8b32, q8row
+  lmcull: off, b30, b20
+  kvq: off, q8old, q8all
+  attcull: off, t12, t8
+  math: exact, hybrid, crude
+
+array: L27

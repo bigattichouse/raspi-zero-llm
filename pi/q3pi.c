@@ -33,6 +33,11 @@
 #ifdef _OPENMP
 #include <omp.h>
 #endif
+#if defined(__AVX2__)
+#include <immintrin.h>
+#elif defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #define KMAX 9   /* most positions in one batched step (draft K + 1) */
 
@@ -211,6 +216,40 @@ static void quant_act(const float *x, int n, int8_t *q, float *d) {
     }
 }
 
+/* Exact int32 dot product of 32 int8 pairs (values in -127..127), with the best
+ * instructions the target has. All versions give the same integer. */
+static inline int32_t dot32_i8(const int8_t *a, const int8_t *b) {
+#if defined(__AVX2__)
+    __m256i va = _mm256_loadu_si256((const __m256i *)a), vb = _mm256_loadu_si256((const __m256i *)b);
+    /* maddubs multiplies unsigned by signed: use |a| and b with the sign of a */
+    __m256i p16 = _mm256_maddubs_epi16(_mm256_sign_epi8(va, va), _mm256_sign_epi8(vb, va));
+    __m256i p32 = _mm256_madd_epi16(p16, _mm256_set1_epi16(1));
+    __m128i s = _mm_add_epi32(_mm256_castsi256_si128(p32), _mm256_extracti128_si256(p32, 1));
+    s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0x4e));
+    s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0xb1));
+    return _mm_cvtsi128_si32(s);
+#elif defined(__ARM_FEATURE_DOTPROD)
+    int32x4_t acc = vdotq_s32(vdupq_n_s32(0), vld1q_s8(a), vld1q_s8(b));
+    acc = vdotq_s32(acc, vld1q_s8(a + 16), vld1q_s8(b + 16));
+    return vaddvq_s32(acc);
+#elif defined(__ARM_NEON)
+    int8x16_t a0 = vld1q_s8(a), a1 = vld1q_s8(a + 16), b0 = vld1q_s8(b), b1 = vld1q_s8(b + 16);
+    int16x8_t p0 = vmlal_s8(vmull_s8(vget_low_s8(a0), vget_low_s8(b0)), vget_high_s8(a0), vget_high_s8(b0));
+    int16x8_t p1 = vmlal_s8(vmull_s8(vget_low_s8(a1), vget_low_s8(b1)), vget_high_s8(a1), vget_high_s8(b1));
+    int32x4_t s4 = vpadalq_s16(vpaddlq_s16(p0), p1);   /* each int16 lane is at most 2 * 127 * 127 */
+#if defined(__aarch64__)
+    return vaddvq_s32(s4);
+#else
+    int32x2_t s2 = vadd_s32(vget_low_s32(s4), vget_high_s32(s4));
+    return vget_lane_s32(vpadd_s32(s2, s2), 0);
+#endif
+#else
+    int32_t s = 0;
+    for (int i = 0; i < 32; i++) s += (int32_t)a[i] * b[i];
+    return s;
+#endif
+}
+
 /* y[r] = sum over blocks of dw * dx * (int32 dot of 32 int8 pairs), rows [r0, r1). */
 static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t *xq, const float *xd) {
     int nb = W->cols / 32;
@@ -223,8 +262,7 @@ static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t 
             uint16_t hs;
             memcpy(&hs, blk, 2);
             const int8_t *q = (const int8_t *)(blk + 2), *xb = xq + b * 32;
-            int32_t s = 0;
-            for (int i = 0; i < 32; i++) s += (int32_t)q[i] * xb[i];
+            int32_t s = dot32_i8(q, xb);
             acc += H2F[hs] * xd[b] * (float)s;
         }
         y[r - r0] = acc;
@@ -249,8 +287,7 @@ static void matmul_n(float *Y, const qmat_t *W, const int8_t *xq, const float *x
             float dw = H2F[hs];
             for (int t = 0; t < n; t++) {
                 const int8_t *xb = xq + (size_t)t * W->cols + b * 32;
-                int32_t s = 0;
-                for (int i = 0; i < 32; i++) s += (int32_t)q[i] * xb[i];
+                int32_t s = dot32_i8(q, xb);
                 acc[t] += dw * xd[(size_t)t * nb + b] * (float)s;
             }
         }
@@ -271,7 +308,7 @@ static void state_alloc(void) {
     G = malloc(4 * FF * KMAX); U = malloc(4 * FF * KMAX); SC = malloc(4 * CTX);
     XQ = malloc((size_t)m * KMAX); XD = malloc(4 * (m / 32) * KMAX);
     Kc = malloc((size_t)NL * CTX * KVD * 4); Vc = malloc((size_t)NL * CTX * KVD * 4);
-    LOG = malloc((size_t)4 * V); CS = malloc((size_t)4 * NCLU);
+    LOG = malloc((size_t)4 * V * KMAX); CS = malloc((size_t)4 * NCLU);
 }
 
 /* ---------- two models in one process: the globals are swapped ---------- */
@@ -410,12 +447,23 @@ static void step_multi(const int *toks, int n, int pos0, int *out) {
             for (int i = 0; i < D; i++) xt[i] += ot[i];
         }
     }
+    for (int t = 0; t < n; t++) rmsnorm(Hb + (size_t)t * D, X + (size_t)t * D, LN_FINAL, D);
+    if (n > 1 && g_cull <= 0) {
+        /* batched LM head: one read of the head for all n positions */
+        QA(Hb, D);
+        matmul_n(LOG, &LMH, XQ, XD, n);
+        for (int t = 0; t < n; t++) {
+            const float *lg = LOG + (size_t)t * V;
+            int best = 0;
+            for (int i = 1; i < V; i++) if (lg[i] > lg[best]) best = i;
+            out[t] = TOK_OF[best];
+        }
+    } else
+        for (int t = 0; t < n; t++) {
+            quant_act(Hb + (size_t)t * D, D, XQ, XD);
+            out[t] = TOK_OF[lm_argmax(Hb + (size_t)t * D, XQ, XD)];
+        }
 #undef QA
-    for (int t = 0; t < n; t++) {
-        rmsnorm(Hb, X + (size_t)t * D, LN_FINAL, D);
-        quant_act(Hb, D, XQ, XD);
-        out[t] = TOK_OF[lm_argmax(Hb, XQ, XD)];
-    }
 }
 
 static int step(int tok, int pos) { int o; step_multi(&tok, 1, pos, &o); return o; }
