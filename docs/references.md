@@ -1,6 +1,6 @@
 # References for the methods used
 
-Each method this project implements or compares against, with its source. Game-engine techniques have their own source list in [engine_tricks.md](engine_tricks.md).
+Each method this project implements or compares against, with its source. Game-engine techniques have their own source list in [engine_tricks.md](engine_tricks.md); other projects that solve small hardware, credited with what was taken from each, are in [how_others_do_it.md](how_others_do_it.md).
 
 | Method | Used as | Source |
 | --- | --- | --- |

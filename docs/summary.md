@@ -38,7 +38,7 @@ On small machines (memory from file sizes; speed estimated, not yet measured on 
 6. **Quake's visibility tricks fail in high dimensions.** Exact culling bounds skip nothing; approximate vocabulary culling gives about 2x decode on Gemma at a quality cost ([vocab_culling.md](vocab_culling.md), [attention_lod.md](attention_lod.md)).
 7. **"Close enough" depends on the operation, not the model size**, and simple 4-bit is too crude for models of 1.7B and smaller (2 to 8 points) ([before_after.md](before_after.md)).
 
-The full catalogue of game-engine techniques considered (26, with sources): [engine_tricks.md](engine_tricks.md). Sources for every method: [references.md](references.md).
+The full catalogue of game-engine techniques considered (26, with sources): [engine_tricks.md](engine_tricks.md). How other projects make models work on very small hardware (bog.cool, esp-sr, Soprano, llama.cpp, T-MAC, TEAL, and others), credited, with what this project took from each: [how_others_do_it.md](how_others_do_it.md). Sources for every method: [references.md](references.md).
 
 ## Every technique, its origin, and its effect on the final model
 
