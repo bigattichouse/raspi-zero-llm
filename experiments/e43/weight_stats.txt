@@ -1,0 +1,14 @@
+
+layers: Spearman rho of each statistic against the measured extra KL (28 selectors)
+  err2    rho = -0.37
+  relerr  rho = -0.27
+  kurt    rho = -0.42
+  nw      rho = -0.69
+  measured extra KL: L0 5.7e-03, L1 7.0e-03, L2 2.6e-02, L3 8.2e-03, L4 8.8e-03, L5 7.8e-03, L6 8.2e-03, L7 8.6e-03, L8 6.7e-03, L9 8.1e-03, L10 6.9e-03, L11 7.3e-03, L12 6.6e-03, L13 6.1e-03, L14 5.5e-03, L15 6.4e-03, L16 5.3e-03, L17 6.0e-03, L18 4.5e-03, L19 3.6e-03, L20 3.3e-03, L21 2.5e-03, L22 2.4e-03, L23 1.8e-03, L24 1.6e-03, L25 1.7e-03, L26 2.6e-03, L27 1.2e-02
+
+types: Spearman rho of each statistic against the measured extra KL (7 selectors)
+  err2    rho = +0.18
+  relerr  rho = +0.46
+  kurt    rho = +0.07
+  nw      rho = +0.39
+  measured extra KL: Tq 9.7e-03, Tk 1.1e-02, Tv 6.2e-02, To 1.5e-02, Tgate 2.1e-02, Tup 3.7e-02, Tdown 5.1e-02

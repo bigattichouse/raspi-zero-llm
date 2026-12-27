@@ -1,0 +1,11 @@
+layers: Spearman rho  awerr -0.65   relout -0.68   relres -0.51
+  without L27: awerr -0.83   relout -0.85   relres -0.52
+  residual E|x|^2 by layer: 2, 256, 499, 112331, 112808, 113216, 113812, 114355, 114850, 115746, 117734, 122313, 127221, 131016, 136096, 142016, 154578, 187633, 250880, 341608, 518307, 839004, 1253692, 1935394, 2698951, 4188538, 6309744, 9981533
+types: Spearman rho  awerr +0.00   relout +0.46   relres +0.00
+  Tq     measured 9.72e-03  awerr 6.873e+04  relout 1.320e-02  relres 2.753e-01
+  Tk     measured 1.11e-02  awerr 2.391e+04  relout 1.002e-02  relres 1.274e-01
+  Tv     measured 6.16e-02  awerr 3.135e+04  relout 1.756e-02  relres 1.205e-01
+  To     measured 1.46e-02  awerr 3.725e+03  relout 8.683e-03  relres 2.089e-01
+  Tgate  measured 2.12e-02  awerr 4.474e+03  relout 7.811e-03  relres 2.757e+00
+  Tup    measured 3.70e-02  awerr 4.761e+03  relout 1.174e-02  relres 1.657e+00
+  Tdown  measured 5.14e-02  awerr 4.559e+04  relout 2.017e-02  relres 4.519e-01

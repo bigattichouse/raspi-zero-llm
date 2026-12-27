@@ -1,0 +1,10 @@
+E43b predictions, written 2026-12-27 before the analysis.
+Data: E22 scan on Qwen3-1.7B (experiments/e22/scan.txt): extra KL when one selector (a layer L0..L27, or a matrix type
+in all layers) is q4_0 and the rest q8_0. Statistics from the bf16 weights only (no runs):
+  err2   total squared q4_0 rounding error of the selector's weights
+  relerr relative q4_0 error (err2 / sum w^2)
+  kurt   mean excess kurtosis per row
+  nw     number of weights
+Prediction: err2 ranks the 28 layers with Spearman rho >= 0.8 against the measured extra KL; across the 7 types weights
+alone rank worse (rho <= 0.6), because v's sensitivity (10x the FFN per weight) comes from where its output goes, not
+from its weights.

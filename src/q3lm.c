@@ -834,6 +834,34 @@ static int g_capture_serial;
 
 /* Run T tokens at positions pos0..pos0+T-1. Output: final-normed hidden in W.h. */
 static void sparsify_rows(float *x, int T, int n, int lv);
+/* E43: Q3_ACTSTAT=FILE sums x^2 of every input column of the four matmul inputs of each
+ * layer (attention input, o input, FFN input, down input) and of the residual stream at the
+ * layer's input, and writes them at exit: per layer D, QD, D, FF, D doubles, then the token count. */
+static double *g_act[MAXL][5], g_act_n;
+static int g_act_on = -1;
+static void act_acc(int l, int k, const float *x, int T, int n) {
+    if (g_act_on < 0) g_act_on = getenv("Q3_ACTSTAT") != NULL;
+    if (!g_act_on) return;
+    if (!g_act[l][k]) g_act[l][k] = calloc(n, sizeof(double));
+    double *a = g_act[l][k];
+    for (int t = 0; t < T; t++)
+        for (int i = 0; i < n; i++) { double v = x[(size_t)t * n + i]; a[i] += v * v; }
+    if (l == 0 && k == 0) g_act_n += T;
+}
+static void act_write(void) {
+    const char *f = getenv("Q3_ACTSTAT");
+    if (!f) return;
+    FILE *o = fopen(f, "wb");
+    if (!o) { perror(f); return; }
+    int dims[5] = {D, QD, D, FF, D};
+    for (int l = 0; l < NL; l++)
+        for (int k = 0; k < 5; k++) {
+            if (g_act[l][k]) fwrite(g_act[l][k], sizeof(double), dims[k], o);
+            else { double z = 0; for (int i = 0; i < dims[k]; i++) fwrite(&z, sizeof z, 1, o); }
+        }
+    fwrite(&g_act_n, sizeof g_act_n, 1, o);
+    fclose(o);
+}
 static double g_ffc_drop, g_ffc_all;
 static void forward(const int *tok, int T, int pos0) {
     if (T > W.cap || pos0 + T > MAXCTX) { fprintf(stderr, "error: context too long\n"); exit(1); }
@@ -853,6 +881,8 @@ static void forward(const int *tok, int T, int pos0) {
         const float *S = glob ? W.sin_g : W.sin_l, *C = glob ? W.cos_g : W.cos_l;
 
         rmsnorm_rows(W.h, W.x, L->ln_in, T, D);
+        act_acc(l, 0, W.h, T, D);
+        act_acc(l, 4, W.x, T, D);
         matmul(W.q, W.h, L->wq, T, D, QD);
         matmul(W.k, W.h, L->wk, T, D, KVD);
         matmul(W.v, W.h, L->wv, T, D, KVD);
@@ -889,6 +919,7 @@ static void forward(const int *tok, int T, int pos0) {
             int lo = glob ? 0 : (p - WINDOW + 1 > 0 ? p - WINDOW + 1 : 0);
             attend(W.att + (size_t)t * QD + h * HD, W.q + (size_t)t * QD + h * HD, l, lo, p, h / (NH / NKV));
         }
+        act_acc(l, 1, W.att, T, QD);
         matmul(W.o, W.att, L->wo, T, QD, D);
         if (ARCH == ARCH_GEMMA3) rmsnorm_rows(W.o, W.o, L->ln_pa, T, D);
         {
@@ -899,6 +930,7 @@ static void forward(const int *tok, int T, int pos0) {
         /* Pre-FFN norm: gemma3 pre_feedforward_layernorm; qwen3 post_attention_layernorm. */
         rmsnorm_rows(W.h, W.x, ARCH == ARCH_GEMMA3 ? L->ln_pf : L->ln_pa, T, D);
         if (Q3.lv[F_FFCULL] >= FFC_G25) sparsify_rows(W.h, T, D, Q3.lv[F_FFCULL]);
+        act_acc(l, 2, W.h, T, D);
         matmul(W.g, W.h, L->wg, T, D, FF);
         matmul(W.u, W.h, L->wu, T, D, FF);
         {
@@ -918,6 +950,7 @@ static void forward(const int *tok, int T, int pos0) {
             TE(TC_OTHER);
         }
         if (Q3.lv[F_FFCULL] != FFC_OFF) sparsify_rows(W.g, T, FF, Q3.lv[F_FFCULL]);
+        act_acc(l, 3, W.g, T, FF);
         matmul(W.o, W.g, L->wd, T, FF, D);
         if (ARCH == ARCH_GEMMA3) rmsnorm_rows(W.o, W.o, L->ln_ff, T, D);
         {
@@ -1439,6 +1472,7 @@ int main(int argc, char **argv) {
     if (gen || make_ref) run_gen(prompts, gpath, make_ref, gen_out, &mt);
     mt.wall_s = now_s() - t0;
     if (metric) return print_metric(&mt, metric);
+    act_write();
     print_json(&mt, T, threads);
     return 0;
 }
