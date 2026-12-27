@@ -1,0 +1,3 @@
+[1/3] {'rsqrt': 'exact', 'rcp': 'exact', 'exp': 'exact', 'silu': 'exact', 'trig': 'exact', 'simd': 'scalar', 'wq': 'f32', 'aq': 'q8b32'} -> kl 8.848e-04 top1 0.9845
+[2/3] {'rsqrt': 'exact', 'rcp': 'exact', 'exp': 'exact', 'silu': 'exact', 'trig': 'exact', 'simd': 'scalar', 'wq': 'f32', 'aq': 'q8row'} -> kl 1.610e-02 top1 0.9513
+[3/3] {'rsqrt': 'exact', 'rcp': 'exact', 'exp': 'exact', 'silu': 'exact', 'trig': 'exact', 'simd': 'scalar', 'wq': 'q8_0', 'aq': 'q8b32'} -> kl 1.796e-03 top1 0.9857

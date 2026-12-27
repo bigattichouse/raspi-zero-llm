@@ -17,10 +17,12 @@ Measured in simavr with the 16-bit Timer1 at the CPU clock; cycles per MAC = (cy
 | Iterative log multiplier, 3 corrections | no (rms 1.5e-4) | 393.7 | 393.7 |
 | Shift-and-add loop | yes | 431.8 | 132.5 |
 | Compiled weights, -O2 (E24c: each weight an immediate; the compiler makes shifts and adds) | yes | 28.5 | 15.9 |
+| Exact 8-bit lookup, -O2 (E46a: a 256-entry product table per input, built by additions, 2,597 cycles per input per token) | yes | 25.4 | 25.4 |
+| 4-bit pairs through a lookup table (E26; quality of a 4-bit format) | 4-bit | 12.5 + table builds (13.5 on Gemma) | 12.5 (13.6) |
 
 Errors are exhaustive over all 65,536 int8 pairs (`potato/host_test.c`). The quarter-square table is 1,026 bytes of flash; the ATtiny85 has 8 KB. Compiled weights (E24c, 64 real Gemma weights, [experiments/e24](../experiments/e24/README.md)) take 55 bytes of flash per weight on the ATtiny85 and 26 on the ATmega328P, and gain nothing at -Os.
 
-In cycles per token (arithmetic only, Gemma 3 270M, 273 M MACs): 41.3 G with the C multiply, 13.6 G with quarter squares, 7.8 G with compiled weights on the ATtiny85; 5.7 G with MULS and 4.3 G compiled on the ATmega328P. Every exp version tested in E24a is 0.1 % to 0.4 % of a token.
+In cycles per token (arithmetic only, Gemma 3 270M, 273 M MACs): 41.3 G with the C multiply, 13.6 G with quarter squares, 7.8 G with compiled weights on the ATtiny85; 5.7 G with MULS and 4.3 G compiled on the ATmega328P. The exact 8-bit lookup (E46a) gives Qwen3-1.7B 43.9 G cycles per token on the ATtiny85 against 86.0 G with quarter squares, for the same output; it needs 512 bytes of RAM per input element for its tables. Every exp version tested in E24a is 0.1 % to 0.4 % of a token.
 
 ## Why
 

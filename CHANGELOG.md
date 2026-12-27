@@ -74,6 +74,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `experiments/e24/cycles_per_token.py`: cycles per token for the simulated AVRs from measured per-operation cycles and the .q3pi shapes.
 - `docs/next_experiments.md`: plan for E24 to E41 (1970s to 2010s techniques, MiniCPM5-2B).
 - Weight formats `pot1`, `pot2` (factor `wq`, E24d) and factor `ffcull` (E25: zero the smallest FFN inputs per token); results in `experiments/e24d/`, `experiments/e25/`.
+- Weight formats `vq2`, `vq2m`, `vq4` (E26: k-means codebooks per tensor) and the AVR lookup-table dot products (`experiments/e26/avr_lut.c`, `experiments/e46/avr_lut8.c`): 4-bit pairs at 13.5 cycles per weight, exact 8-bit at 25.4 cycles per weight plus 2,597 per input table, bit-identical.
+- `Q3_ACTSTAT=FILE` in `q3lm` (E43b): per-column E[x²] of every matmul input and of the residual stream, per layer.
+- `tools/make_cycles_fig.py` → `figures/cycles_per_weight.svg`: cycles per weight of every multiply method on the AVRs.
+- `docs/how_others_do_it.md`: how other projects solve very small hardware, credited, with what this project took from each.
 - Architecture `llama` in `q3lm` and `q3pi` (MiniCPM5-2B): no q/k norm, untied LM head; `.q3pi` header flags; data in `data/minicpm5-2b/` (R1 PASS).
 
 ### Changed
