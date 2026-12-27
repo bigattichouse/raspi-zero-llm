@@ -78,6 +78,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `Q3_ACTSTAT=FILE` in `q3lm` (E43b): per-column E[x²] of every matmul input and of the residual stream, per layer.
 - `tools/make_cycles_fig.py` → `figures/cycles_per_weight.svg`: cycles per weight of every multiply method on the AVRs.
 - `docs/how_others_do_it.md`: how other projects solve very small hardware, credited, with what this project took from each.
+- E41 (`experiments/e41/`): MiniCPM5-2B against Qwen3-1.7B on the same designs; plain-language update in `docs/summary.md` and `docs/before_after.md`.
 - Architecture `llama` in `q3lm` and `q3pi` (MiniCPM5-2B): no q/k norm, untied LM head; `.q3pi` header flags; data in `data/minicpm5-2b/` (R1 PASS).
 
 ### Changed

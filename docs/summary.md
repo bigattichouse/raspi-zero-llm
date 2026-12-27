@@ -40,6 +40,18 @@ On small machines (memory from file sizes; speed estimated, not yet measured on 
 
 The full catalogue of game-engine techniques considered (26, with sources): [engine_tricks.md](engine_tricks.md). How other projects make models work on very small hardware (bog.cool, esp-sr, Soprano, llama.cpp, T-MAC, TEAL, and others), credited, with what this project took from each: [how_others_do_it.md](how_others_do_it.md). Sources for every method: [references.md](references.md).
 
+## Update 2026-12-27, in plain words
+
+A day of testing ideas instead of assuming them (E24 to E46). What changed, and what it means:
+
+- **On a computer without a hardware multiplier, the model now needs half the arithmetic for the same answers.** Before each token, the engine builds a small table per input value (256 entries, by adding only). After that, every weight costs one table lookup and one addition instead of a multiplication. On the simulated ATtiny85 a Qwen3-1.7B token drops from 86 to 44 billion cycles, with bit-identical output. It needs a few MB of RAM for the tables, so it suits weak CPUs with memory, not the ATtiny itself. ([E46](../experiments/e46/README.md))
+- **The Raspberry Pi results do not change.** Every Pi has a fast multiplier, so the table trick does not beat it, and no 4-bit format got better, so which model fits each Pi is the same as before ([before_after.md](before_after.md)).
+- **A fourth model works with the stack.** MiniCPM5-2B, from another family, loses about the same small amount to each trick as Qwen3-1.7B, and its memory of the conversation (the KV cache) tolerates 8-bit storage everywhere. It fits a 4 GB Pi 400; whether it answers better than Qwen3-1.7B is not yet measured. ([E41](../experiments/e41/README.md))
+- **Several ideas failed and are recorded as failures:** skipping small feed-forward values (costs as much as 8-bit weights for an 8 % saving), weights limited to sums of two powers of two, streaming weights from disk (49x slower), learned codebooks as a better 4-bit format (no better than NF4), and predicting which layers tolerate 4 bits from statistics (only depth predicts it).
+- **Credit:** many of the ideas came from other projects that run models on very small hardware; each is credited, with what was taken from it, in [how_others_do_it.md](how_others_do_it.md).
+
+Every speed number here is computed or simulated; none is yet measured on a real Pi.
+
 ## Every technique, its origin, and its effect on the final model
 
 "In the final stack" means part of the potato configuration that measured within noise on the task benchmarks.

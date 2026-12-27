@@ -39,3 +39,22 @@ Notes:
 - Against an 8-bit start, the stack does not make the model larger; it saves KV memory (about half against fp16 KV for long contexts) and gives the table-math speed-up on weak CPUs.
 
 Data: `experiments/e21/`, `experiments/e23_before_after.md`; tools `tools/task_eval.py`, `tools/before_after.py`.
+
+## Changes after 2026-12-27
+
+**The Pi rows above do not change.** The new table-lookup arithmetic only helps CPUs without a fast multiplier, and every Pi has one.
+
+**On a CPU without a hardware multiplier** (simulated ATtiny85: arithmetic only, cycles per token), the exact 8-bit table lookup halves the work for the same output:
+
+| Model | C multiply | Quarter squares (before) | Exact 8-bit lookup (after) | RAM for the tables |
+| --- | --- | --- | --- | --- |
+| Gemma 3 270M | 42.1 G | 13.8 G | 7.0 G | 1.0 MB |
+| Qwen3-0.6B | 93.5 G | 30.6 G | 15.7 G | 1.6 MB |
+| Qwen3-1.7B | 269.9 G | 88.3 G | 44.6 G | 3.1 MB |
+| MiniCPM5-2B | 352.9 G | 115.4 G | 58.5 G | 3.1 MB |
+
+How to read it: a "G" is a billion CPU cycles for one word piece (token). At 16 MHz, 7 G cycles is about 7 minutes per token, so these chips are a measure of arithmetic cost, not a way to chat; the same ratios apply to faster CPUs that also lack a multiplier.
+
+**A new candidate for the Pi 400:** MiniCPM5-2B at Q8 (2,684 MB) fits in 4 GB and keeps its quality under the potato stack ([E41](../experiments/e41/README.md)). It needs about 1.3x the work of Qwen3-1.7B per token. Its task accuracy is not yet measured, so it is not in the table above.
+
+**The Pi Zero:** Gemma 3 270M (Q8 with the stack) is the model that fits its 512 MB. Its speed (0.5 to 1 token per second) is an estimate; it has not been run on a board.
