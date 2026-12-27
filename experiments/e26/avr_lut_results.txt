@@ -1,0 +1,6 @@
+attiny85 lookup: text=768 data=0 862 58 | text=768 data=0 1662 58
+attiny85 build M1: text=802 data=0 9242 40 | text=802 data=0 18443 40
+attiny85 build M2: text=1894 data=0 20857 40 | text=1894 data=0 41673 40
+atmega328p lookup: text=606 data=0 864 60 | text=606 data=0 1664 60
+atmega328p build M1: text=640 data=0 7265 41 | text=640 data=0 14488 41
+atmega328p build M2: text=1776 data=0 20859 41 | text=1776 data=0 41676 41

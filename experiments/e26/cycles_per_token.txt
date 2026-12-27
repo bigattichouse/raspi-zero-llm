@@ -1,0 +1,40 @@
+
+gemma-3-270m-q8.q3pi: 268 M weight MACs, 39488 tables per token
+  attiny85   vq2 lookup 3.35 G + build 0.36 G = 3.71 G cycles/token (13.9 cycles/weight)
+  attiny85   C multiply            40.55 G cycles/token  (vq2 is 10.9x faster)
+  attiny85   quarter squares       13.40 G cycles/token  (vq2 is 3.6x faster)
+  attiny85   compiled weights       7.64 G cycles/token  (vq2 is 2.1x faster)
+  atmega328p vq2 lookup 3.35 G + build 0.29 G = 3.64 G cycles/token (13.6 cycles/weight)
+  atmega328p C multiply (MULS)      5.63 G cycles/token  (vq2 is 1.5x faster)
+  atmega328p quarter squares       13.40 G cycles/token  (vq2 is 3.7x faster)
+  atmega328p compiled weights       4.26 G cycles/token  (vq2 is 1.2x faster)
+
+minicpm5-2b-q8.q3pi: 2249 M weight MACs, 259072 tables per token
+  attiny85   vq2 lookup 28.11 G + build 2.38 G = 30.50 G cycles/token (13.6 cycles/weight)
+  attiny85   C multiply           340.30 G cycles/token  (vq2 is 11.2x faster)
+  attiny85   quarter squares      112.46 G cycles/token  (vq2 is 3.7x faster)
+  attiny85   compiled weights      64.10 G cycles/token  (vq2 is 2.1x faster)
+  atmega328p vq2 lookup 28.11 G + build 1.87 G = 29.99 G cycles/token (13.3 cycles/weight)
+  atmega328p C multiply (MULS)     47.23 G cycles/token  (vq2 is 1.6x faster)
+  atmega328p quarter squares      112.46 G cycles/token  (vq2 is 3.8x faster)
+  atmega328p compiled weights      35.76 G cycles/token  (vq2 is 1.2x faster)
+
+qwen3-0.6b-q8.q3pi: 596 M weight MACs, 100864 tables per token
+  attiny85   vq2 lookup 7.45 G + build 0.93 G = 8.38 G cycles/token (14.1 cycles/weight)
+  attiny85   C multiply            90.17 G cycles/token  (vq2 is 10.8x faster)
+  attiny85   quarter squares       29.80 G cycles/token  (vq2 is 3.6x faster)
+  attiny85   compiled weights      16.99 G cycles/token  (vq2 is 2.0x faster)
+  atmega328p vq2 lookup 7.45 G + build 0.73 G = 8.18 G cycles/token (13.7 cycles/weight)
+  atmega328p C multiply (MULS)     12.52 G cycles/token  (vq2 is 1.5x faster)
+  atmega328p quarter squares       29.80 G cycles/token  (vq2 is 3.6x faster)
+  atmega328p compiled weights       9.48 G cycles/token  (vq2 is 1.2x faster)
+
+qwen3-1.7b-q8.q3pi: 1720 M weight MACs, 173056 tables per token
+  attiny85   vq2 lookup 21.51 G + build 1.59 G = 23.10 G cycles/token (13.4 cycles/weight)
+  attiny85   C multiply           260.30 G cycles/token  (vq2 is 11.3x faster)
+  attiny85   quarter squares       86.02 G cycles/token  (vq2 is 3.7x faster)
+  attiny85   compiled weights      49.03 G cycles/token  (vq2 is 2.1x faster)
+  atmega328p vq2 lookup 21.51 G + build 1.25 G = 22.76 G cycles/token (13.2 cycles/weight)
+  atmega328p C multiply (MULS)     36.13 G cycles/token  (vq2 is 1.6x faster)
+  atmega328p quarter squares       86.02 G cycles/token  (vq2 is 3.8x faster)
+  atmega328p compiled weights      27.36 G cycles/token  (vq2 is 1.2x faster)

@@ -35,7 +35,7 @@ enum { EXP_EXACT, EXP_SCHRAUDOLPH, EXP_POLY3, EXP_POLY5, EXP_TAB8P3, EXP_TAB64P2
 enum { GELU_EXACT, GELU_PADE3, GELU_PADE7, GELU_SIGEXP, GELU_F16TAB, GELU_LIN256, GELU_LIN1024, GELU_LIN256U, GELU_LIN1024U };
 enum { TRIG_EXACT, TRIG_POLY_HI, TRIG_POLY_LO };
 enum { SIMD_SCALAR, SIMD_AVX2 };
-enum { WQ_F32, WQ_Q8_0, WQ_Q4_0, WQ_Q4S, WQ_Q4_1, WQ_NF4, WQ_POT1, WQ_POT2 };   /* weight format; not a math function */
+enum { WQ_F32, WQ_Q8_0, WQ_Q4_0, WQ_Q4S, WQ_Q4_1, WQ_NF4, WQ_POT1, WQ_POT2, WQ_VQ2, WQ_VQ4, WQ_VQ2M };   /* weight format; not a math function */
 /* mul: exact = OpenBLAS (reference); custom = the q3 kernel with exact multiply
  * (checks the kernel); mitchell, lmul = approximate multiply in the q3 kernel. */
 enum { MUL_EXACT, MUL_CUSTOM, MUL_MITCHELL, MUL_LMUL, MUL_ILM1, MUL_ILM2, MUL_ILM3 };
@@ -62,14 +62,14 @@ enum { FFC_OFF, FFC_D25, FFC_D40, FFC_D50, FFC_D60, FFC_D70, FFC_G25, FFC_G40, F
  * positions or only for positions older than 128 tokens ("level of detail"). */
 enum { KVQ_OFF, KVQ_Q8OLD, KVQ_Q8ALL, KVQ_Q4OLD, KVQ_Q4ALL };
 
-static const char *const Q3_LEVELS[F_COUNT][10] = {
+static const char *const Q3_LEVELS[F_COUNT][12] = {
     {"exact", "quake0", "quake1", "quake2", "hw0", "hw1", "tab1", NULL},
     {"exact", "seed0", "seed1", "seed2", "hw0", "hw1", "tab1", NULL},
     {"exact", "schraudolph", "poly3", "poly5", "tab8p3", "tab64p2", NULL},
     {"exact", "pade3", "pade7", "sigexp", "f16tab", "lin256", "lin1024", "lin256u", "lin1024u", NULL},
     {"exact", "poly_hi", "poly_lo", NULL},
     {"scalar", "avx2", NULL},
-    {"f32", "q8_0", "q4_0", "q4s", "q4_1", "nf4", "pot1", "pot2", NULL},
+    {"f32", "q8_0", "q4_0", "q4s", "q4_1", "nf4", "pot1", "pot2", "vq2", "vq4", "vq2m", NULL},
     {"exact", "custom", "mitchell", "lmul", "ilm1", "ilm2", "ilm3", NULL},
     {"exact", "sigexp", "pade7", "f16tab", "pade3", "lin256", "lin1024", "lin256u", "lin1024u", NULL},
     {"f32", "q8b32", "q8row", NULL},

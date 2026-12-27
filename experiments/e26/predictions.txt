@@ -7,3 +7,4 @@ the 2-D shape gain itself is small). vq4 KL 2x to 4x of nf4.
 Speed (cycles per MAC, multiplier-less CPU, computed from measured parts in a later step): table build
 (256 entries per group, each a g-term dot) is amortized over the rows; per weight ~6 cycles of lookup + add,
 plus 50 x 256 / rows for the build: 2x to 4x faster than quarter squares for every matrix with 640+ rows.
+vq2m: added after the vq2 Gemma run (KL 0.60 vs nf4 0.555): vq2 has lower MSE than nf4 but does not keep the block maximum exact. Prediction: vq2m (max kept, 4.69 bpw) below nf4 KL by 1.3x to 2x.

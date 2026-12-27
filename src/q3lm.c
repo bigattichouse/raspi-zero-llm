@@ -263,6 +263,75 @@ static void fake_quant(float *w, size_t n, int fmt) {
     }
 }
 
+/* E26 vector quantization: per 32-weight block an fp16 absmax scale; the scaled
+ * weights (in [-1, 1]) in groups of g = 2 or 4, each group one byte = index into a
+ * 256-entry codebook per tensor. Codebook: k-means (10 Lloyd iterations) on a sample
+ * of 262,144 groups, seeded with sample points; every group then takes its nearest
+ * codeword. Storage: 8/g + 0.5 bits per weight (vq2 4.5, vq4 2.5). */
+#define VQ_K 256
+static void vq_quant(float *w, size_t n, int g, int keep_max) {
+    size_t nb = n / 32, ng = n / g;
+    float *sc = malloc(sizeof(float) * nb);
+    int *imax = malloc(sizeof(int) * nb);
+    uint8_t *w0sign = malloc(nb);
+    for (size_t b = 0; b < nb; b++) {
+        float amax = 0;
+        imax[b] = 0;
+        for (int i = 0; i < 32; i++) if (fabsf(w[b * 32 + i]) > amax) { amax = fabsf(w[b * 32 + i]); imax[b] = i; }
+        sc[b] = fp16_to_f32(f32_to_fp16(amax));
+        w0sign[b] = w[b * 32 + imax[b]] < 0;
+        float id = sc[b] ? 1.0f / sc[b] : 0.0f;
+        for (int i = 0; i < 32; i++) w[b * 32 + i] *= id;
+    }
+    size_t ns = ng < 262144 ? ng : 262144;
+    float *smp = malloc(sizeof(float) * ns * g), cb[VQ_K * 4], acc[VQ_K * 4];
+    uint64_t r = 0x9E3779B97F4A7C15ull;
+    for (size_t s = 0; s < ns; s++) {
+        r ^= r << 13; r ^= r >> 7; r ^= r << 17;
+        size_t gi = ns == ng ? s : (size_t)(r % ng);
+        memcpy(smp + s * g, w + gi * g, sizeof(float) * g);
+    }
+    for (int k = 0; k < VQ_K; k++) memcpy(cb + k * g, smp + (size_t)((k * 1021u) % ns) * g, sizeof(float) * g);
+    int *asg = malloc(sizeof(int) * ns);
+    for (int it = 0; it < 10; it++) {
+#pragma omp parallel for schedule(static)
+        for (size_t s = 0; s < ns; s++) {
+            int bk = 0; float bd = INFINITY;
+            for (int k = 0; k < VQ_K; k++) {
+                float d = 0;
+                for (int j = 0; j < g; j++) { float e = smp[s * g + j] - cb[k * g + j]; d += e * e; }
+                if (d < bd) { bd = d; bk = k; }
+            }
+            asg[s] = bk;
+        }
+        int cnt[VQ_K] = {0};
+        memset(acc, 0, sizeof acc);
+        for (size_t s = 0; s < ns; s++) {
+            cnt[asg[s]]++;
+            for (int j = 0; j < g; j++) acc[asg[s] * g + j] += smp[s * g + j];
+        }
+        for (int k = 0; k < VQ_K; k++)
+            if (cnt[k]) for (int j = 0; j < g; j++) cb[k * g + j] = acc[k * g + j] / cnt[k];
+    }
+#pragma omp parallel for schedule(static)
+    for (size_t gi = 0; gi < ng; gi++) {
+        float *x = w + gi * g;
+        int bk = 0; float bd = INFINITY;
+        for (int k = 0; k < VQ_K; k++) {
+            float d = 0;
+            for (int j = 0; j < g; j++) { float e = x[j] - cb[k * g + j]; d += e * e; }
+            if (d < bd) { bd = d; bk = k; }
+        }
+        memcpy(x, cb + bk * g, sizeof(float) * g);
+    }
+    for (size_t b = 0; b < nb; b++)
+        for (int i = 0; i < 32; i++) w[b * 32 + i] *= sc[b];
+    /* vq2m: the block maximum is stored exactly: its position (5 bits) and sign (1 bit), |value| = scale */
+    if (keep_max)
+        for (size_t b = 0; b < nb; b++) w[b * 32 + imax[b]] = copysignf(sc[b], w0sign[b] ? -1.0f : 1.0f);
+    free(sc); free(smp); free(asg); free(imax); free(w0sign);
+}
+
 /* Per-tensor weight format (E15, Nanite-style precision): Q3_WQ4 is a comma list
  * of selectors whose matrices use q4_0 while the others use the wq level.
  * Selectors: "L<n>" (all matrices of layer n), "T<type>" (one matrix type in all
@@ -303,9 +372,10 @@ static float *load_f32(const char *name, size_t n, int plus_one) {
     /* Quantize the matrices only. Norm vectors stay fp32, as in ggml. */
     if (n >= (size_t)D * HD) {
         int fmt = wq_for(name);
-        if (fmt != WQ_F32) fake_quant(dst, n, fmt);
+        if (fmt == WQ_VQ2 || fmt == WQ_VQ4 || fmt == WQ_VQ2M) vq_quant(dst, n, fmt == WQ_VQ4 ? 4 : 2, fmt == WQ_VQ2M);
+        else if (fmt != WQ_F32) fake_quant(dst, n, fmt);
         /* ggml storage: q8_0 34 bytes and q4_0 18 bytes for each 32 weights; f32 32 bits */
-        g_wbits += (double)n * (fmt == WQ_Q8_0 || fmt == WQ_POT1 || fmt == WQ_POT2 ? 8.5 : (fmt == WQ_Q4_0 || fmt == WQ_Q4S || fmt == WQ_NF4) ? 4.5 : fmt == WQ_Q4_1 ? 5.0 : 32.0);
+        g_wbits += (double)n * (fmt == WQ_Q8_0 || fmt == WQ_POT1 || fmt == WQ_POT2 ? 8.5 : fmt == WQ_VQ2 ? 4.5 : fmt == WQ_VQ4 ? 2.5 : fmt == WQ_VQ2M ? 4.6875 : (fmt == WQ_Q4_0 || fmt == WQ_Q4S || fmt == WQ_NF4) ? 4.5 : fmt == WQ_Q4_1 ? 5.0 : 32.0);
         g_wcount += (double)n;
     }
     return dst;
