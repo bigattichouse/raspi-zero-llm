@@ -1,0 +1,4 @@
+run_id,rsqrt,rcp,exp,silu,trig,simd,wq,aq
+1,exact,exact,exact,exact,exact,scalar,f32,q8b32
+2,exact,exact,exact,exact,exact,scalar,f32,q8row
+3,exact,exact,exact,exact,exact,scalar,q8_0,q8b32

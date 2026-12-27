@@ -30,7 +30,7 @@ void cblas_sgemv(int, int, int, int, float, const float *, int, const float *, i
 void openblas_set_num_threads(int);
 
 /* ---------- model shape (from config.json) ---------- */
-enum { ARCH_GEMMA3, ARCH_QWEN3 };
+enum { ARCH_GEMMA3, ARCH_QWEN3, ARCH_LLAMA };   /* llama: qwen3 without q/k norm (MiniCPM5) */
 static int ARCH;
 static int D, NL, NH, NKV, HD, FF, V, QD, KVD, TIED;
 static float ROPE_LOCAL, ROPE_GLOBAL, ATTN_SCALE;
@@ -42,7 +42,7 @@ static float ROPE_LOCAL, ROPE_GLOBAL, ATTN_SCALE;
 #define MAXHD 256
 
 /* gemma3: 5 sliding-window layers, then 1 global. qwen3: all global. */
-static int is_global(int l) { return ARCH == ARCH_QWEN3 || l % 6 == 5; }
+static int is_global(int l) { return ARCH != ARCH_GEMMA3 || l % 6 == 5; }
 
 typedef struct {
     float *ln_in, *ln_pa, *ln_pf, *ln_ff, *qn, *kn;   /* gemma3: (1 + w); qwen3: w */
@@ -335,7 +335,8 @@ static void load_config(const char *dir) {
     fclose(f);
     if (strstr(js, "\"gemma3")) ARCH = ARCH_GEMMA3;
     else if (strstr(js, "\"qwen3\"")) ARCH = ARCH_QWEN3;
-    else { fprintf(stderr, "error: %s: model_type not supported (gemma3, qwen3)\n", path); exit(1); }
+    else if (strstr(js, "\"llama\"")) ARCH = ARCH_LLAMA;
+    else { fprintf(stderr, "error: %s: model_type not supported (gemma3, qwen3, llama)\n", path); exit(1); }
     D = (int)cfg_num(js, "hidden_size", 0);
     NL = (int)cfg_num(js, "num_hidden_layers", 0);
     NH = (int)cfg_num(js, "num_attention_heads", 0);
@@ -355,6 +356,17 @@ static void load_config(const char *dir) {
         ROPE_LOCAL = ROPE_GLOBAL = (float)cfg_num(js, "rope_theta", 1000000);
         ATTN_SCALE = 1.0f / sqrtf((float)HD);
         M.stop[0] = 151645; M.stop[1] = 151643;       /* <|im_end|>, <|endoftext|> */
+        if (ARCH == ARCH_LLAMA) {                     /* eos_token_id: a number or a list of up to two */
+            const char *e = strstr(js, "\"eos_token_id\"");
+            if (e) {
+                e = strchr(e, ':') + 1;
+                while (*e == ' ' || *e == '[') e++;
+                char *end;
+                M.stop[0] = M.stop[1] = (int)strtol(e, &end, 10);
+                while (*end == ' ' || *end == ',') end++;
+                if (*end >= '0' && *end <= '9') M.stop[1] = (int)strtol(end, NULL, 10);
+            }
+        }
     }
     if (NL > MAXL || HD > MAXHD || D % 8 || HD % 8 || FF % 8 || NH % NKV) {
         fprintf(stderr, "error: model shape not supported\n"); exit(1);
@@ -409,8 +421,10 @@ static void load_model(const char *dir) {
             LD(ln_pf, "pre_feedforward_layernorm.weight", D, p1)
             LD(ln_ff, "post_feedforward_layernorm.weight", D, p1)
         }
-        LD(qn, "self_attn.q_norm.weight", HD, p1)
-        LD(kn, "self_attn.k_norm.weight", HD, p1)
+        if (ARCH != ARCH_LLAMA) {
+            LD(qn, "self_attn.q_norm.weight", HD, p1)
+            LD(kn, "self_attn.k_norm.weight", HD, p1)
+        }
         LD(wq, "self_attn.q_proj.weight", (size_t)QD * D, 0)
         LD(wk, "self_attn.k_proj.weight", (size_t)KVD * D, 0)
         LD(wv, "self_attn.v_proj.weight", (size_t)KVD * D, 0)
@@ -772,8 +786,10 @@ static void forward(const int *tok, int T, int pos0) {
         matmul(W.q, W.h, L->wq, T, D, QD);
         matmul(W.k, W.h, L->wk, T, D, KVD);
         matmul(W.v, W.h, L->wv, T, D, KVD);
-        rmsnorm_rows(W.q, W.q, L->qn, T * NH, HD);
-        rmsnorm_rows(W.k, W.k, L->kn, T * NKV, HD);
+        if (ARCH != ARCH_LLAMA) {
+            rmsnorm_rows(W.q, W.q, L->qn, T * NH, HD);
+            rmsnorm_rows(W.k, W.k, L->kn, T * NKV, HD);
+        }
         {
             TB();
             for (int t = 0; t < T; t++) {

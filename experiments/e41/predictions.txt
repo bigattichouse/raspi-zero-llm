@@ -1,0 +1,7 @@
+E41 predictions for MiniCPM5-2B (Llama: D 2048, FF 6144, 16 x 128 heads, 2 KV heads, 42 layers, no q/k norm, untied head),
+written 2026-12-27 before the runs. Compared with Qwen3-1.7B (same width, 28 layers, q/k norm, 8 KV heads).
+1. Depth: damage adds up per layer, so each single-factor KL (E2 subset) is about 1.5x Qwen3-1.7B's (range 1.2x to 2x).
+   Top-1 agreement at the same KL is similar (same width, similar decisiveness).
+2. No q/k norm: W8A8 (E12) and int8 KV (E18) cost more than on Qwen3-1.7B (2x to 5x after the 1.5x depth factor);
+   attention culling (E17) unchanged in class. Math functions (rsqrt, rcp, exp, silu, trig) only the depth factor.
+3. Weight formats: q8_0 KL 1.5x Qwen3-1.7B's (2.4e-3); q4_0 top-1 near 80 %.

@@ -23,6 +23,7 @@ mdir, cluf, out = sys.argv[1], sys.argv[2], sys.argv[3]
 cfg = json.load(open(f"{mdir}/config.json"))
 t = cfg.get("text_config", cfg)
 gemma = "gemma3" in json.dumps(cfg)
+llama = cfg.get("model_type") == "llama"   # qwen3 without q/k norm (MiniCPM5)
 D, NL, NH, NKV, HD, FF, V = (t["hidden_size"], t["num_hidden_layers"], t["num_attention_heads"],
                              t["num_key_value_heads"], t["head_dim"], t["intermediate_size"], t["vocab_size"])
 tied = t.get("tie_word_embeddings", cfg.get("tie_word_embeddings", True))
@@ -74,7 +75,13 @@ rope_local = t.get("rope_local_base_freq", t.get("rope_theta", 1e6)) if gemma el
 rope_global = t.get("rope_theta", 1e6)
 attn_scale = 1.0 / np.sqrt(t.get("query_pre_attn_scalar", HD)) if gemma else 1.0 / np.sqrt(HD)
 stop = (1, 106) if gemma else (151645, 151643)
-HDR = [1 if gemma else 0, D, NL, NH, NKV, HD, FF, V, 512 if gemma else 0, stop[0], stop[1]]
+if llama:
+    eos = cfg.get("eos_token_id", 1)
+    eos = eos if isinstance(eos, list) else [eos]
+    stop = (eos[0], eos[-1])
+# header flags: bit 0 gemma3, bit 1 no q/k norm (llama), bit 2 separate (untied) LM head
+flags = (1 if gemma else 0) | (2 if llama else 0) | (0 if tied else 4)
+HDR = [flags, D, NL, NH, NKV, HD, FF, V, 512 if gemma else 0, stop[0], stop[1]]
 fh.write(b"Q3PI" + struct.pack("<i", 1) + struct.pack(f"<{len(HDR)}i", *HDR)
          + struct.pack("<3f", rope_local, rope_global, attn_scale))
 put(tok_of.tobytes()); put(pos_of.tobytes())
@@ -90,11 +97,12 @@ for l in range(NL):
     put(norm(p + "input_layernorm.weight")); put(norm(p + "post_attention_layernorm.weight"))
     if gemma:
         put(norm(p + "pre_feedforward_layernorm.weight")); put(norm(p + "post_feedforward_layernorm.weight"))
-    put(norm(p + "self_attn.q_norm.weight")); put(norm(p + "self_attn.k_norm.weight"))
+    if not llama:
+        put(norm(p + "self_attn.q_norm.weight")); put(norm(p + "self_attn.k_norm.weight"))
     for n in ("q_proj", "k_proj", "v_proj", "o_proj"):
         put(q8_0(get(p + "self_attn." + n + ".weight")))
     for n in ("gate_proj", "up_proj", "down_proj"):
         put(q8_0(get(p + "mlp." + n + ".weight")))
 pad()
-print(f"wrote {out}: {fh.tell() / 1e6:.1f} MB, gemma={gemma}, tied={tied}, V={V}, clusters={C}")
+print(f"wrote {out}: {fh.tell() / 1e6:.1f} MB, gemma={gemma}, llama={llama}, tied={tied}, V={V}, clusters={C}")
 fh.close()

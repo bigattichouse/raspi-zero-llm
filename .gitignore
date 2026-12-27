@@ -25,4 +25,3 @@ experiments/e24/*.o
 experiments/e24/compiled_wq.c
 experiments/e24/host_test
 experiments/e24/bench_compiled
-/q3lm_e25

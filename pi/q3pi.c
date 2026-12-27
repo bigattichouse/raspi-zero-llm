@@ -48,7 +48,7 @@ typedef struct {
     qmat_t wq, wk, wv, wo, wg, wu, wd;
 } layer_t;
 
-static int GEMMA, D, NL, NH, NKV, HD, FF, V, WINDOW, STOP0, STOP1, QD, KVD, NCLU;
+static int GEMMA, NOQKN, UNTIED, D, NL, NH, NKV, HD, FF, V, WINDOW, STOP0, STOP1, QD, KVD, NCLU;
 static float ROPE_L, ROPE_G, ASCALE;
 static const int32_t *TOK_OF, *POS_OF, *CSTART;
 static const float *CENT, *LN_FINAL;
@@ -76,7 +76,8 @@ static void load(const char *path) {
     if (memcmp(base, "Q3PI", 4)) { fprintf(stderr, "error: not a q3pi file\n"); exit(1); }
     int32_t h[12];
     memcpy(h, base + 4, sizeof h);
-    GEMMA = h[1]; D = h[2]; NL = h[3]; NH = h[4]; NKV = h[5]; HD = h[6]; FF = h[7]; V = h[8];
+    GEMMA = h[1] & 1; NOQKN = (h[1] >> 1) & 1; UNTIED = (h[1] >> 2) & 1;   /* header flags */
+    D = h[2]; NL = h[3]; NH = h[4]; NKV = h[5]; HD = h[6]; FF = h[7]; V = h[8];
     WINDOW = h[9]; STOP0 = h[10]; STOP1 = h[11];
     float fl[3];
     memcpy(fl, base + 4 + sizeof h, sizeof fl);
@@ -92,14 +93,14 @@ static void load(const char *path) {
     g_p += (size_t)(NCLU + 1) * 4;
     CENT = take_f(NCLU * D);
     EMB = take_q(V, D);
-    LMH = EMB;   /* tied: the converter writes a separate head only when it is not tied */
+    LMH = UNTIED ? take_q(V, D) : EMB;   /* the converter writes a separate head only when it is not tied */
     LN_FINAL = take_f(D);
     L = calloc(NL, sizeof(layer_t));
     for (int l = 0; l < NL; l++) {
         layer_t *y = &L[l];
         y->ln_in = take_f(D); y->ln_pa = take_f(D);
         if (GEMMA) { y->ln_pf = take_f(D); y->ln_ff = take_f(D); }
-        y->qn = take_f(HD); y->kn = take_f(HD);
+        if (!NOQKN) { y->qn = take_f(HD); y->kn = take_f(HD); }
         y->wq = take_q(QD, D); y->wk = take_q(KVD, D); y->wv = take_q(KVD, D); y->wo = take_q(D, QD);
         y->wg = take_q(FF, D); y->wu = take_q(FF, D); y->wd = take_q(D, FF);
     }
@@ -312,7 +313,7 @@ static void state_alloc(void) {
 }
 
 /* ---------- two models in one process: the globals are swapped ---------- */
-#define MODEL_FIELDS(F) F(int, GEMMA) F(int, D) F(int, NL) F(int, NH) F(int, NKV) F(int, HD) F(int, FF) F(int, V) \
+#define MODEL_FIELDS(F) F(int, GEMMA) F(int, NOQKN) F(int, UNTIED) F(int, D) F(int, NL) F(int, NH) F(int, NKV) F(int, HD) F(int, FF) F(int, V) \
     F(int, WINDOW) F(int, STOP0) F(int, STOP1) F(int, QD) F(int, KVD) F(int, NCLU) F(float, ROPE_L) F(float, ROPE_G) \
     F(float, ASCALE) F(const int32_t *, TOK_OF) F(const int32_t *, POS_OF) F(const int32_t *, CSTART) \
     F(const float *, CENT) F(const float *, LN_FINAL) F(qmat_t, EMB) F(qmat_t, LMH) F(layer_t *, L) \
@@ -395,8 +396,10 @@ static void step_multi(const int *toks, int n, int pos0, int *out) {
         float *kc = Kc + (size_t)l * CTX * KVD, *vc = Vc + (size_t)l * CTX * KVD;
         for (int t = 0; t < n; t++) {
             float *qt = Q + (size_t)t * QD, *kt = K + (size_t)t * KVD;
-            for (int h = 0; h < NH; h++) rmsnorm(qt + h * HD, qt + h * HD, y->qn, HD);
-            for (int h = 0; h < NKV; h++) rmsnorm(kt + h * HD, kt + h * HD, y->kn, HD);
+            if (!NOQKN) {
+                for (int h = 0; h < NH; h++) rmsnorm(qt + h * HD, qt + h * HD, y->qn, HD);
+                for (int h = 0; h < NKV; h++) rmsnorm(kt + h * HD, kt + h * HD, y->kn, HD);
+            }
             for (int h = 0; h < NH; h++) rope(qt + h * HD, pos0 + t, base);
             for (int h = 0; h < NKV; h++) rope(kt + h * HD, pos0 + t, base);
             memcpy(kc + (size_t)(pos0 + t) * KVD, kt, 4 * KVD);
@@ -509,7 +512,7 @@ int main(int argc, char **argv) {
     math_init();
     state_alloc();
     model_save(&mt);
-    fprintf(stderr, "loaded %s: %s D=%d layers=%d V=%d in %.2f s%s\n", argv[1], GEMMA ? "gemma3" : "qwen3", D, NL, V,
+    fprintf(stderr, "loaded %s: %s D=%d layers=%d V=%d in %.2f s%s\n", argv[1], GEMMA ? "gemma3" : NOQKN ? "llama" : "qwen3", D, NL, V,
             now() - t0, draftp ? " (with draft)" : "");
     FILE *pf = fopen(prompts, "r");
     if (!pf) { perror(prompts); return 1; }
