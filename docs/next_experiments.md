@@ -40,7 +40,15 @@ E25 and E26 are expected to give the most: E25 reads fewer bytes, E26 removes mu
 | E30 | Lossless entropy coding of Q8 weights | Huffman (1952); LZW (1984); PKZIP (1989) | Byte entropy per tensor; decode cost per token | Files 10 % to 20 % smaller, decode slower | a model fits in RAM that did not fit before |
 | E31 | Capability on a potato: grammar-constrained output, BM25 retrieval, beam search | yacc and regex automata (1975); TF-IDF (1972), BM25 (1994); Harpy (1976) | Task success on JSON or command output and on fact questions, Gemma 3 270M and Qwen3-0.6B | Large gain from the grammar on structured tasks; retrieval helps facts | clear task gain at under 10 % extra time per token |
 
-E24d (follow-up to E24c): weights restricted to ±2^a ± 2^b, one byte each, multiplied with two shifts and an add. Measure cycles/MAC on the ATtiny85 and KL on the three models. It joins the stack for multiplier-less CPUs if it is faster than quarter squares at KL ≤ 1e-3.
+E24d (follow-up to E24c): weights restricted to ±2^a ± 2^b, one byte each. **Result: fails.** 49.4 cycles/MAC on the AVRs (a tie with exact quarter squares, 50.0) at 10x the KL of Q8_0 (1.1e-2 to 3.0e-2). The compiled-weights speed comes from having no decode step. Details: [`experiments/e24d/`](../experiments/e24d/README.md).
+
+## Results so far
+
+| ID | Result | Verdict |
+| --- | --- | --- |
+| E25 FFN activation skipping | 25 % of the down-projection input (smallest magnitudes) costs KL 2.5e-3 to 7.6e-3 on the three models, as much as Q8_0 weights, for 8 % fewer FFN bytes; gate/up skipping is 4x to 13x worse. Prediction (≤ 1e-4) failed: TEAL's "small loss" is a perplexity statement | not in the stack ([details](../experiments/e25/README.md)) |
+| E41 MiniCPM5-2B | Llama path in q3lm and q3pi; R1 check passes (top-1 100 %, KL 6.8e-12); eval perplexity 8.26 (Qwen3-1.7B 12.3); Q8_0 q3pi file 2,684 MB; design sweep running | in progress |
+| E26 codebook weights | predictions written ([`experiments/e26/predictions.txt`](../experiments/e26/predictions.txt)) | in progress |
 
 ## 2000s and 2010s sweep (E32 to E40)
 
@@ -72,8 +80,8 @@ Its 2 KV heads make old-context int8 (E18) save little memory. Engine work: a `l
 
 ## Order of work
 
-1. E24a, E24b, E24c: the tiny tests (done). E24d next.
-2. E25: FFN activation skipping (KL sweep, then task accuracy).
+1. E24a, E24b, E24c, E24d: the tiny tests (done).
+2. E25: FFN activation skipping (done: fails).
 3. E26 with E27: multiply-free low-bit dot products (codebooks first, then cycle counts).
 4. E28: error diffusion for 4-bit, then repeat the E22 mixed 4/8-bit allocation.
 5. E29 and E30: small kernel and file-size tests.

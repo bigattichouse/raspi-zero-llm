@@ -286,4 +286,10 @@ Metric on the simulated CPUs from here on: cycles per token = measured cycles pe
 - E24a exp without multiplies (prediction: equal accuracy at 24 steps, slower than an int16 table): held. Shift-add (20 steps) max rel. error 1.1e-6, 2,151 cycles on the ATtiny85 against 3,815 for the float table and 1,620 for an int16 table (5.3e-5, biased); CORDIC 5,340. All exp versions are 0.1 % to 1 % of a token's cycles: no change to the stack.
 - E24b weights streamed from storage (prediction: s/token = bytes / disk speed): held. Qwen3-1.7B, MemoryMax 1 GB: 13,977 ms/token against 282 in RAM. Dropped.
 - E24c compiled weights (prediction: 3x to 6x larger, slower): size held (12.4x on x86, 55 bytes per weight on the ATtiny85), speed failed. ATtiny85 -O2: 28.5 cycles/MAC against 50.0 (quarter squares) and 151.3 (libgcc); ATmega328P: 15.9 against 21.0 (MULS); x86: 1.04x. Zero weights 0.8 % to 1.0 %. Follow-up E24d: weights as +-2^a +-2^b in one byte.
+- E24d weights as +-2^a +- 2^b (factor wq levels pot1, pot2): pot2 KL 1.1e-2 to 3.0e-2 (10x q8_0), pot1 0.47 to 1.37; 49.4 cycles/MAC on both AVRs, a tie with quarter squares. Fails.
+
+## 24. FFN activation skipping (E25) and MiniCPM5-2B (E41), 2026-12-27
+
+- Factor ffcull (levels dNN, gNN): per token, zero the fraction NN of FFN matmul inputs with the smallest magnitude (oracle selection). d25: KL 2.5e-3 to 7.6e-3; d50: 3.6e-2 to 7.5e-2; g25: 2.4e-2 to 6.2e-2. Prediction (KL <= 1e-4 at d25) failed. Not in the stack. `experiments/e25/`.
+- Architecture llama (q3lm, q3pi): the qwen3 path without q/k norm, all layers global, untied LM head; q3pi header flags (bit 0 gemma3, bit 1 no q/k norm, bit 2 untied). MiniCPM5-2B: R1 PASS (logit max diff 6.8e-5, KL 6.8e-12, top-1 1.0). E41 runs the E2 subset, E12 and E17 designs; predictions in `experiments/e41/predictions.txt`.
 

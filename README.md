@@ -28,12 +28,14 @@ Can deliberately approximate math ("fast and close enough", in the spirit of Qua
 | Does it change task accuracy? | No measurable change: ARC-Easy and HellaSwag (500 questions each) move by 0 to 0.6 points on all three models, every 95 % interval includes zero. On a 4 GB Pi the stack fits Qwen3-1.7B instead of 0.6B: +10 points ARC-Easy, +12 HellaSwag. | [tasks](docs/tasks.md) |
 | Does the error budget hold for the whole stack? | Yes: Q8_0 + int8 activations + int8 old KV + attention culling + table math, predicted by adding single-factor results, measured within 6 % on all three models (top-1 96.5 % to 97.8 %). | [potato](docs/potato.md) |
 | Ideas dismissed on paper (E24)? | Tested anyway. Compiled weights (each weight a constant in the code) are the fastest arithmetic on a CPU without a multiplier: 28.5 cycles/MAC on the ATtiny85 against 50 for quarter squares, but 55 bytes of flash per weight. CORDIC-family exp is accurate but exp is under 1 % of a token's cycles. Streaming weights from disk: 49x slower. | [E24](experiments/e24/README.md), [next experiments](docs/next_experiments.md) |
+| Skip near-zero FFN activations (E25)? | No: zeroing the smallest 25 % of the down-projection input already costs as much as Q8_0 weights (KL 2.5e-3 to 7.6e-3) for 8 % fewer FFN bytes. | [E25](experiments/e25/README.md) |
 | Does a crude approximation ever help? | It can lower perplexity, but only by acting as a softmax temperature: the exact model at temperature 1.3 lowers perplexity 30 %. Not a capability gain. | spec §9 |
 
 ## Layout
 
 | Path | What |
 | --- | --- |
+| `pi/q3pi.c` | Portable potato engine (gemma3, qwen3, llama): Q8_0 weights memory-mapped, int8 activations |
 | `spec/quake-llm.md` | BluePrint specification: requirements, every experiment and decision |
 | `src/q3lm.c`, `src/q3math.h` | The engine (gemma3, qwen3) and all math levels, scalar and AVX2 |
 | `src/q3bench.c` | Error and speed of each level on its own |

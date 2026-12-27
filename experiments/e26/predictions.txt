@@ -1,0 +1,9 @@
+E26 predictions, written 2026-12-27 before the runs.
+Format: per 32-weight block an fp16 absmax scale; the scaled weights in groups of g, each group one byte = index into a
+256-entry codebook per tensor (k-means, 10 Lloyd iterations on a 262,144-group sample).
+  vq2 (g = 2): 4.5 bits per weight, the same as nf4.  vq4 (g = 4): 2.5 bits per weight.
+Quality: vq2 KL 0.5x to 0.8x of nf4 on all three models (it fits the real distribution, nf4 assumes a normal one;
+the 2-D shape gain itself is small). vq4 KL 2x to 4x of nf4.
+Speed (cycles per MAC, multiplier-less CPU, computed from measured parts in a later step): table build
+(256 entries per group, each a g-term dot) is amortized over the rows; per weight ~6 cycles of lookup + add,
+plus 50 x 256 / rows for the build: 2x to 4x faster than quarter squares for every matrix with 640+ rows.

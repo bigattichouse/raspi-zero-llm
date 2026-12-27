@@ -72,7 +72,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - E24 (`experiments/e24/`): tiny tests of three dismissed ideas. Shift-add and CORDIC exp without multiplies (accuracy, x86 ns, AVR cycles); weights streamed from storage under a cgroup memory limit (49x slower); compiled weights on x86 and AVR (28.5 cycles/MAC on the ATtiny85, 55 bytes per weight). Spec section 23.
 - `experiments/e24/cycles_per_token.py`: cycles per token for the simulated AVRs from measured per-operation cycles and the .q3pi shapes.
-- `docs/next_experiments.md`: plan for E24 to E40 (1970s to 2010s techniques).
+- `docs/next_experiments.md`: plan for E24 to E41 (1970s to 2010s techniques, MiniCPM5-2B).
+- Weight formats `pot1`, `pot2` (factor `wq`, E24d) and factor `ffcull` (E25: zero the smallest FFN inputs per token); results in `experiments/e24d/`, `experiments/e25/`.
+- Architecture `llama` in `q3lm` and `q3pi` (MiniCPM5-2B): no q/k norm, untied LM head; `.q3pi` header flags; data in `data/minicpm5-2b/` (R1 PASS).
 
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
