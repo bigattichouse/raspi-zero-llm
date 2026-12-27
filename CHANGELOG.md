@@ -70,6 +70,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - E21b/E23: task accuracy of q8_0, q4_0, nf4 on three models and `docs/before_after.md` (each Pi, each starting format: the model that fits, measured accuracy, estimated speed); `tools/before_after.py`.
 
+- E24 (`experiments/e24/`): tiny tests of three dismissed ideas. Shift-add and CORDIC exp without multiplies (accuracy, x86 ns, AVR cycles); weights streamed from storage under a cgroup memory limit (49x slower); compiled weights on x86 and AVR (28.5 cycles/MAC on the ATtiny85, 55 bytes per weight). Spec section 23.
+- `experiments/e24/cycles_per_token.py`: cycles per token for the simulated AVRs from measured per-operation cycles and the .q3pi shapes.
+- `docs/next_experiments.md`: plan for E24 to E40 (1970s to 2010s techniques).
+
 ### Changed
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.

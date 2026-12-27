@@ -16,14 +16,17 @@ Measured in simavr with the 16-bit Timer1 at the CPU clock; cycles per MAC = (cy
 | Iterative log multiplier, 2 corrections | no (rms 1.5e-3) | 383.0 | 383.0 |
 | Iterative log multiplier, 3 corrections | no (rms 1.5e-4) | 393.7 | 393.7 |
 | Shift-and-add loop | yes | 431.8 | 132.5 |
+| Compiled weights, -O2 (E24c: each weight an immediate; the compiler makes shifts and adds) | yes | 28.5 | 15.9 |
 
-Errors are exhaustive over all 65,536 int8 pairs (`potato/host_test.c`). The quarter-square table is 1,026 bytes of flash; the ATtiny85 has 8 KB.
+Errors are exhaustive over all 65,536 int8 pairs (`potato/host_test.c`). The quarter-square table is 1,026 bytes of flash; the ATtiny85 has 8 KB. Compiled weights (E24c, 64 real Gemma weights, [experiments/e24](../experiments/e24/README.md)) take 55 bytes of flash per weight on the ATtiny85 and 26 on the ATmega328P, and gain nothing at -Os.
+
+In cycles per token (arithmetic only, Gemma 3 270M, 273 M MACs): 41.3 G with the C multiply, 13.6 G with quarter squares, 7.8 G with compiled weights on the ATtiny85; 5.7 G with MULS and 4.3 G compiled on the ATmega328P. Every exp version tested in E24a is 0.1 % to 0.4 % of a token.
 
 ## Why
 
 - **Quarter squares are an exact identity:** a·b = ⌊(a+b)²/4⌋ − ⌊(a−b)²/4⌋, so two table reads and two subtractions replace the multiply. Tables of quarter squares were published by Ludolff (1690), Voisin (1817) and Leslie (1820) as an alternative to logarithms ([Wikipedia](https://en.wikipedia.org/wiki/Multiplication_table)), and the method was used again on 8-bit microcomputers.
 - **The log-domain methods need shifts by a variable amount.** AVR shifts one bit per instruction, so `1 << k` is a loop. In hardware, a barrel shifter is cheap and a multiplier array is not, so the iterative log multiplier is a hardware method.
-- **A hardware multiplier beats every trick.** With MULS (8 × 8 bits in 2 cycles, [AVR instruction set](https://en.wikipedia.org/wiki/Atmel_AVR_instruction_set)), the C multiply is the fastest method.
+- **A hardware multiplier beats every trick that keeps weights as data.** With MULS (8 × 8 bits in 2 cycles, [AVR instruction set](https://en.wikipedia.org/wiki/Atmel_AVR_instruction_set)), the C multiply is the fastest such method. Only weights compiled into the code are faster (15.9 against 21 cycles), at 26x the bytes.
 
 ## What this means for "Quake math" on weak hardware
 

@@ -19,3 +19,9 @@ data/capture/
 __pycache__/
 /.tools/
 /pi/q3pi-*
+experiments/e24/*.q3pi
+experiments/e24/*.bin
+experiments/e24/*.o
+experiments/e24/compiled_wq.c
+experiments/e24/host_test
+experiments/e24/bench_compiled

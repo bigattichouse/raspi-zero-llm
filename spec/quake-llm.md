@@ -278,3 +278,12 @@ Conclusion: for models of 1.7B and smaller, simple block 4-bit formats cannot gi
 ## 22. Before and after by machine and format (E21b, E23, 2026-12-25)
 
 Task accuracy (500 ARC-Easy / 500 HellaSwag) for q8_0, q4_0, nf4 weights on three models: q8_0 within noise everywhere (<= 0.6 points); q4_0 -1.2 to -6.8; nf4 0.0 to -7.8 (better than q4_0 on Qwen3, worse on Gemma ARC). Table by machine (Pi Zero, Pi 3B, Pi 400) and starting format (fp16, q8_0, nf4): docs/before_after.md. Speeds in it are estimates. The Qwen3-1.7B mix run was dropped (its KL, 3.2e-3, is known from E22).
+
+## 23. Tiny tests of dismissed ideas (E24, 2026-12-27)
+
+Metric on the simulated CPUs from here on: cycles per token = measured cycles per operation x operations per token (`experiments/e24/cycles_per_token.py`). Results: `experiments/e24/README.md`. Plan for E24 to E40: `docs/next_experiments.md`.
+
+- E24a exp without multiplies (prediction: equal accuracy at 24 steps, slower than an int16 table): held. Shift-add (20 steps) max rel. error 1.1e-6, 2,151 cycles on the ATtiny85 against 3,815 for the float table and 1,620 for an int16 table (5.3e-5, biased); CORDIC 5,340. All exp versions are 0.1 % to 1 % of a token's cycles: no change to the stack.
+- E24b weights streamed from storage (prediction: s/token = bytes / disk speed): held. Qwen3-1.7B, MemoryMax 1 GB: 13,977 ms/token against 282 in RAM. Dropped.
+- E24c compiled weights (prediction: 3x to 6x larger, slower): size held (12.4x on x86, 55 bytes per weight on the ATtiny85), speed failed. ATtiny85 -O2: 28.5 cycles/MAC against 50.0 (quarter squares) and 151.3 (libgcc); ATmega328P: 15.9 against 21.0 (MULS); x86: 1.04x. Zero weights 0.8 % to 1.0 %. Follow-up E24d: weights as +-2^a +-2^b in one byte.
+

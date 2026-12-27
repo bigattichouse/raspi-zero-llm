@@ -1,0 +1,12 @@
+Os attiny85 M0: text=1230 data=64 4931 0 | text=2190 data=64 9547 0
+Os attiny85 M1: text=1316 data=64 5166 0 | text=2276 data=64 10006 0
+Os attiny85 M2: text=2372 data=64 1652 0 | text=3332 data=64 3252 0
+Os atmega328p M0: text=1162 data=64 518 0 | text=1994 data=64 1010 0
+Os atmega328p M1: text=1216 data=64 709 0 | text=2048 data=64 1381 0
+Os atmega328p M2: text=2302 data=64 1653 0 | text=3134 data=64 3253 0
+O2 attiny85 M0: text=2034 data=64 929 0 | text=3794 data=64 1841 0
+O2 attiny85 M1: text=2150 data=64 5164 0 | text=3910 data=64 10004 0
+O2 attiny85 M2: text=3188 data=64 1662 0 | text=4948 data=64 3262 0
+O2 atmega328p M0: text=1248 data=64 558 0 | text=2108 data=64 1068 0
+O2 atmega328p M1: text=1302 data=64 709 0 | text=2162 data=64 1381 0
+O2 atmega328p M2: text=2400 data=64 1663 0 | text=3260 data=64 3263 0

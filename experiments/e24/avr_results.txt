@@ -1,0 +1,14 @@
+attiny85 M1 K20: text=1534 data=96 30646 125
+attiny85 M2 K20: text=1126 data=88 13086 123
+attiny85 M3 K20: text=1036 data=188 17341 135
+attiny85 M3 K24: text=1036 data=188 21373 135
+attiny85 M4 K20: text=1224 data=188 42848 129
+attiny85 M4 K24: text=1224 data=188 55332 129
+attiny85 M5 K20: text=1564 data=64 33096 67
+atmega328p M1 K20: text=1692 data=96 19799 126
+atmega328p M2 K20: text=1168 data=88 6771 96
+atmega328p M3 K20: text=1140 data=188 17374 136
+atmega328p M3 K24: text=1140 data=188 21406 136
+atmega328p M4 K20: text=1258 data=188 37993 134
+atmega328p M4 K24: text=1258 data=188 49613 134
+atmega328p M5 K20: text=1724 data=64 19619 68

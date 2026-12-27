@@ -1,0 +1,71 @@
+# Next experiments (E24 to E40)
+
+Plan as of 2026-12-27. After E23 the potato stack makes Gemma 3 270M 3.8x smaller (1,099 MB to 290 MB) and 1.8x faster on one core, with task accuracy unchanged within noise. The main lesson: **the large gains came from reading fewer bytes, not from cheaper arithmetic.** The next experiments follow that rule, and each one is a test, not an assumption.
+
+- Engines: `q3lm` (x86 research engine, KL method) and `q3pi` (portable C99, Q8_0 weights memory-mapped, block-32 int8 activations).
+- Models: Gemma 3 270M (290 MB), Qwen3-0.6B (639 MB), Qwen3-1.7B (1,838 MB) as `.q3pi` files.
+- Quality: KL against the exact model and top-1 agreement; task accuracy (ARC-Easy, HellaSwag) for anything that joins the stack.
+- Speed: ms/token on one core for real CPUs; **cycles per token** for the simulated AVRs (measured cycles per operation × operations per token, `experiments/e24/cycles_per_token.py`); byte counts per token for anything bandwidth-bound.
+- Before an idea is called new, check the sibling projects in `~/workspace` (Codebook-Quantization, Vector-Quantization, DFloat11, RLE, Compiled-Model).
+
+## E24: tiny tests of the three dismissed ideas
+
+Three ideas were dismissed on paper; each got a short test (2026-12-27). Details: [`experiments/e24/`](../experiments/e24/README.md).
+
+| Test | Result | Verdict |
+| --- | --- | --- |
+| E24a CORDIC exp | Shift-add exp (20 steps) matches the float table (1.1e-6) and is 1.8x faster on the ATtiny85; the int16 table is fastest; CORDIC slowest. Every exp version is 0.1 % to 1 % of a token's cycles | irrelevant at the token level |
+| E24b weights streamed from storage | Qwen3-1.7B with 1 GB of memory: 14.0 s/token against 0.29 s in RAM (49x); the decode rereads the whole file every token | dropped |
+| E24c compiled weights | ATtiny85 -O2: 28.5 cycles/MAC, 1.75x faster than quarter squares (7.8 G against 13.6 G cycles per Gemma token), but 55 bytes of flash per weight; x86: 1.04x faster, 12.4x larger | fast, unusable for size; follow-up E24d |
+
+Plan as written before the runs:
+
+| Test | Origin | Method | Prediction | Drop it if |
+| --- | --- | --- | --- | --- |
+| E24a CORDIC exp | Volder 1959; HP-35 calculator 1972 | Fixed-point shift-add exp and hyperbolic CORDIC (no multiplies) against the 8-entry float table + cubic and an int16 table + cubic. Max relative error on the host; cycles in simavr for ATtiny85 (no MUL) and ATmega328P (MUL) | Accuracy equal at 24 iterations; slower than the int16 table on both AVRs | slower on the ATtiny85 than the table versions |
+| E24b Weights streamed from storage | Overlays and bank switching (1970s to 80s) | Run q3pi on Qwen3-1.7B (1,838 MB) in a memory-limited cgroup (MemoryMax 1 GB, 600 MB) so the page cache evicts and rereads weights; ms/token against unlimited. Measure the disk's direct-read speed | ms/token = streamed bytes / disk read speed; seconds per token, unusable on SD cards (20 to 90 MB/s) | ms/token more than 10x the in-RAM run |
+| E24c Compiled weights | Compiled sprites (1980s PC and Amiga games) | Generate C for one Gemma matrix: each int8 weight an immediate, zero weights left out. Compile scalar; compare time and code bytes with the Q8_0 scalar loop. Count zero weights | Code 3x to 6x larger than the 34 bytes per 32 weights; slower; zeros under 2 % | code larger than the weights and not faster |
+
+## Main experiments (E25 to E31)
+
+E25 and E26 are expected to give the most: E25 reads fewer bytes, E26 removes multiplies and could fix 4-bit.
+
+| ID | Technique | Origin | What to measure | Prediction | Joins the stack if |
+| --- | --- | --- | --- | --- | --- |
+| E25 | Skip near-zero FFN activations (and the matching down-projection columns) | Sparse matrices (Yale format, 1977); Quake span buffer | Sweep a magnitude threshold: share of down-proj bytes skipped, KL, top-1, on 3 models; then gate and up from a predictor | 30 % to 50 % of down-proj skipped near KL 1e-4 (TEAL 2024 reports 40 % to 50 %) | KL ≤ 1e-4 with ≥ 25 % of FFN bytes skipped; tasks within noise |
+| E26 | Vector quantization + per-token lookup-table dot products | VGA 256-colour palettes (1987); LBG 1980; Cinepak 1991 | 256-entry codebooks over groups of 2 and 4 weights (4 and 2 bits per weight); KL against NF4; multiplies per token; ATtiny85 cycles | 4 bits per weight with lower KL than NF4 (0.158); no multiplies in the weight loop | beats NF4 on KL at the same bits |
+| E27 | Distributed arithmetic (bit-plane lookup) for 1 to 4-bit weights | Croisier; Peled & Liu (1974), DSP filters without multipliers | Cycles per 32-weight block on ATtiny85 and ATmega328P against quarter-square tables | Faster than quarter-squares at 2 bits; equal at 4 | faster on the ATtiny85 |
+| E28 | Error-diffusion rounding for 4-bit | Floyd–Steinberg dithering (1976); GPTQ is the Hessian form | Diffuse each weight's rounding error onto the next weights, weighted by activation correlation; KL against round-to-nearest and NF4 | 1.5x to 3x lower KL than round-to-nearest 4-bit | mixed 4/8-bit reaches 1.5x the parameters of Q8 in the same memory |
+| E29 | SWAR: two products from one 32-bit multiply | 1990s bit tricks, before MMX | Exact packed int8 × int4 dot on a 32-bit scalar CPU (Pi Zero ARMv6 path, RISC-V without V); ns per block | 1.5x to 1.8x on the scalar dot | exact and faster on a scalar target |
+| E30 | Lossless entropy coding of Q8 weights | Huffman (1952); LZW (1984); PKZIP (1989) | Byte entropy per tensor; decode cost per token | Files 10 % to 20 % smaller, decode slower | a model fits in RAM that did not fit before |
+| E31 | Capability on a potato: grammar-constrained output, BM25 retrieval, beam search | yacc and regex automata (1975); TF-IDF (1972), BM25 (1994); Harpy (1976) | Task success on JSON or command output and on fact questions, Gemma 3 270M and Qwen3-0.6B | Large gain from the grammar on structured tasks; retrieval helps facts | clear task gain at under 10 % extra time per token |
+
+E24d (follow-up to E24c): weights restricted to ±2^a ± 2^b, one byte each, multiplied with two shifts and an add. Measure cycles/MAC on the ATtiny85 and KL on the three models. It joins the stack for multiplier-less CPUs if it is faster than quarter squares at KL ≤ 1e-3.
+
+## 2000s and 2010s sweep (E32 to E40)
+
+The same filter: fewer bytes read, fewer cycles per token on a CPU without SIMD or a multiplier, or more capability per byte. Ideas that need retraining (ternary/XNOR nets, hierarchical softmax, distillation) are left out.
+
+| ID | Technique | Origin | Tiny test first | Prediction |
+| --- | --- | --- | --- | --- |
+| E32 | Empirical autotuning: pick the dot kernel and block size per machine at install time | ATLAS (1998), FFTW (1997) | Time each kernel variant on x86 and the AVRs; does the best one change by machine? | Yes: E11 already showed the best multiply differs by CPU |
+| E33 | Data-oriented weight layout: interleave gate and up rows into one stream, weights in exact read order | Data-oriented design (Acton, 2009); structure of arrays | q3pi ms/token with gate/up interleaved, x86 and (later) Pi | 2 % to 8 % on the bandwidth-bound Pi; nothing on x86 |
+| E34 | Huge pages and readahead hints for the weight map | Linux hugetlbfs, madvise (2000s) | `MADV_HUGEPAGE` and `MADV_SEQUENTIAL`/`WILLNEED` in q3pi; ms/token and TLB misses (`perf`) | 1 % to 5 % |
+| E35 | Product quantization with asymmetric distance tables | Jégou, Douze, Schmid (2011) | Same as E26: PQ is its 2010s name; the lookup tables replace the multiplies | see E26 |
+| E36 | Deep Compression pipeline: prune, cluster weights, then entropy-code | Han, Mao, Dally (2015) | Combine E26 codebooks with E30 entropy coding; file bytes per weight | under 3 bits per weight at NF4 quality |
+| E37 | tANS entropy coding (table-driven, fast decode) for E30 | Duda (2009, 2014); Zstandard (2016) | Decode cycles per weight against Huffman; file size | decode under 5 cycles/byte on x86 |
+| E38 | Delta networks: recompute only what changed since the last token | Neil et al. (2017); temporal reprojection (2010s TAA) | Measure how much each layer's input changes between consecutive tokens (cosine, share of near-equal values) | Too little reuse: hidden states change fully between tokens |
+| E39 | Early exit: stop at a middle layer when the prediction is already settled | BranchyNet (2016); CALM (2022) | Top-1 agreement of the LM head applied after each layer, against the final layer | Middle layers agree at 30 % to 60 %; gains need a confidence test that costs quality |
+| E40 | Roofline per board: compute and bandwidth ceilings, cycles per token per kernel | Williams, Waterman, Patterson (2009) | A roofline for x86, Pi Zero, Pi 3, Pi 400 from measured numbers | Every decode kernel sits under the bandwidth roof on the Pis |
+
+## Order of work
+
+1. E24a, E24b, E24c: the tiny tests (done). E24d next.
+2. E25: FFN activation skipping (KL sweep, then task accuracy).
+3. E26 with E27: multiply-free low-bit dot products (codebooks first, then cycle counts).
+4. E28: error diffusion for 4-bit, then repeat the E22 mixed 4/8-bit allocation.
+5. E29 and E30: small kernel and file-size tests.
+6. E31: capability tests.
+7. The 2000s and 2010s sweep: E38 and E39 first (one measurement each), then E33 and E34 (small engine changes), E32 and E40 with the Pi runs.
+
+Still open from E23: real Raspberry Pi Zero, 3B and 400 measurements (`pi/` is ready). Every board speed figure so far is an estimate.

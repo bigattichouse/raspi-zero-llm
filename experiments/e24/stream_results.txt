@@ -1,0 +1,14 @@
+# E24b, 2026-12-27, Qwen3-1.7B q3pi, 1 thread, 2 prompts
+unlimited (page cache): prompts 2: prompt 3.6 tok/s, decode 3.54 tok/s (282.2 ms/token)
+O_DIRECT sequential read, 1 MiB: 153.8 MB/s over 400 MiB
+MemoryMax=1024M
+prompts 2: prompt 0.1 tok/s, decode 0.07 tok/s (13976.6 ms/token), cull 0.00
+wall 810.62 s, major faults 488
+1012.9M 259298  1.7G experiments/e24/stream_copy.q3pi
+MemoryMax=1536M
+prompts 2: prompt 2.4 tok/s, decode 3.49 tok/s (286.9 ms/token), cull 0.00
+wall 21.48 s, major faults 8
+ 1.7G 448751  1.7G experiments/e24/stream_copy.q3pi
+
+[exited with code 0]
+(the 1536M run is not clean: pages cached by the 1 GB run stayed resident)

@@ -85,10 +85,15 @@ The full catalogue of game-engine techniques considered (26, with sources): [eng
 | Technique | Came from | Effect |
 | --- | --- | --- |
 | Quarter-square multiplication tables | Mathematical tables of 1690 to 1820, used again on 8-bit computers | Exact, and 2.8x faster than software multiply on an ATtiny85; for hardware without a multiplier. |
+| Compiled weights (E24c) | Compiled sprites (1980s PC games) | Exact, 1.75x faster than quarter squares on an ATtiny85 (7.8 G against 13.6 G cycles per Gemma token), but 55 bytes of flash per weight: too large for a model. |
+| Shift-add exp, CORDIC (E24a) | Meggitt (1962), Volder (1959), HP-35 (1972) | Shift-add matches the float table's accuracy at 1.8x its speed on an ATtiny85, but exp is under 1 % of a token: no change. |
 
 **In one line:** the winners were Doom and Quake's fixed point, lookup tables, interpolation, cheaper detail for distant objects, and zero overdraw: together, a model 3.8x smaller with no measurable accuracy loss. Quake's visibility tricks gave speed only at a quality cost, or failed in high dimensions. The famous fast inverse square root survives, as a table seed with one Newton step, and on its own it speeds up only a small part of the model.
 
 ## Open
+
+Plan for E24 to E40 (1970s to 2010s techniques, each tested before it is dropped): [next_experiments.md](next_experiments.md).
+
 
 - Real Raspberry Pi measurements (builds and model files are ready for the Zero, 3B and 400: `pi/`).
 - Draft-and-verify speed: lossless, but it needs bandwidth-bound hardware to pay off ([speculative.md](speculative.md)).
