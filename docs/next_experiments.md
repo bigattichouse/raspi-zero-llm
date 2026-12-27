@@ -126,6 +126,24 @@ The neural-voice counterpart is already here: `../model/Soprano-80M` is a text-t
 
 The user's codebook work on Soprano (`../model/Soprano-80M/codebook-lossless*`) is the first thing to read before E44.
 
+## Strategies from the recognizer (E45, esp-sr)
+
+How esp-sr fits speech recognition on an ESP32-S3 ([esp-sr docs](https://github.com/espressif/esp-sr/tree/master/docs/en)):
+
+- **A cascade of gates.** VADNet (voice activity, 7 % of one core, 2.3 ms per 32 ms frame) and WakeNet (wake word, 10 %, 3.3 ms per frame) run all the time; MultiNet runs only after them. bog.cool goes further: push-to-talk, and a trailing-silence flush.
+- **The output is a closed set compiled to a search graph.** Up to 300 commands, given as text and converted to phonemes (grapheme-to-phoneme at run time, or ahead of time); the acoustic model's outputs are searched only along those phrases (an FST), and a phrase is accepted above a probability threshold, otherwise rejected.
+- **Smoothing before triggering.** WakeNet averages its score over several frames and triggers above a threshold.
+- **8-bit models in their own flash partition**, memory-mapped, swappable by language and by OTA.
+
+What each could do for a small LLM:
+
+| ID | Strategy | Test | Prediction |
+| --- | --- | --- | --- |
+| E45a | Score only the tokens the grammar allows (an exact LM-head cut) | For schema-constrained output (the bog.cool design schema) and for a command list, the share of vocabulary rows the grammar allows at each step; LM-head MACs saved; outputs identical by construction | under 5 % of rows at over half of the steps; the LM head is 62 % of Gemma 3 270M's MACs per token, so 1.5x to 2.5x per structured token |
+| E45b | Rank a closed set instead of generating (MultiNet's "one of N phrases, or reject") | Paraphrased commands mapped to bog.cool command IDs: rank all phrases by log-probability after a shared prompt (prefix KV computed once, each phrase a short batched suffix), against free generation + string match | higher accuracy than generation, and fewer forward passes than generating 10+ tokens; a reject threshold keeps false triggers rare |
+| E45c | A cascade: a small model answers, the large one only when the small one is unsure | Gemma 3 270M or Qwen3-0.6B first; escalate to Qwen3-1.7B when the top probability is below τ; agreement with the large model alone against the share of tokens escalated (lossy, unlike E19) | 90 % agreement with under 30 % of tokens escalated |
+| E45d | Do not run when nothing is asked | The stack's idle and wake costs on the Pi (model mapped, KV allocated, first-token latency from cold and from warm page cache) | first token from a warm cache under 1 s on a Pi 400 for Qwen3-0.6B |
+
 ## Order of work
 
 1. E24a, E24b, E24c, E24d: the tiny tests (done).
