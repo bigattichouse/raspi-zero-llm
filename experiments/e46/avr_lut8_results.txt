@@ -1,0 +1,19 @@
+# ARCH METHOD R N REAL: text data cycles exact(1=all rows match the C multiply). Every run < 65,536 cycles (16-bit Timer1).
+attiny85 M0 R2 N2 real: text=1904 data=0 5281 1
+attiny85 M1 R2 N2 real: text=1908 data=0 428 1
+attiny85 M2 R2 N2 real: text=1908 data=0 325 1
+attiny85 M0 R8 N16 alias: text=2032 data=0 44813 0
+attiny85 M0 R16 N16 alias: text=2032 data=0 48069 0
+attiny85 M1 R8 N16 alias: text=2036 data=0 20281 1
+attiny85 M1 R16 N16 alias: text=2036 data=0 40361 1
+attiny85 M2 R8 N16 alias: text=2036 data=0 6651 1
+attiny85 M2 R16 N16 alias: text=2036 data=0 13219 1
+atmega328p M0 R2 N2 real: text=1926 data=0 5284 1
+atmega328p M1 R2 N2 real: text=1930 data=0 113 1
+atmega328p M2 R2 N2 real: text=1930 data=0 326 1
+atmega328p M0 R8 N16 alias: text=1918 data=0 44830 0
+atmega328p M0 R16 N16 alias: text=1918 data=0 48086 0
+atmega328p M1 R8 N16 alias: text=1922 data=0 2902 1
+atmega328p M1 R16 N16 alias: text=1922 data=0 5766 1
+atmega328p M2 R8 N16 alias: text=1922 data=0 6652 1
+atmega328p M2 R16 N16 alias: text=1922 data=0 13220 1

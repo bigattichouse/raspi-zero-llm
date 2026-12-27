@@ -48,6 +48,7 @@ E24d (follow-up to E24c): weights restricted to ±2^a ± 2^b, one byte each. **R
 | --- | --- | --- |
 | E25 FFN activation skipping | 25 % of the down-projection input (smallest magnitudes) costs KL 2.5e-3 to 7.6e-3 on the three models, as much as Q8_0 weights, for 8 % fewer FFN bytes; gate/up skipping is 4x to 13x worse. Prediction (≤ 1e-4) failed: TEAL's "small loss" is a perplexity statement | not in the stack ([details](../experiments/e25/README.md)) |
 | E41 MiniCPM5-2B | Llama path in q3lm and q3pi; R1 check passes (top-1 100 %, KL 6.8e-12); eval perplexity 8.26 (Qwen3-1.7B 12.3); Q8_0 q3pi file 2,684 MB; design sweep running | in progress |
+| E46a exact 8-bit lookup kernel | 25.4 cycles per weight + 2,597 per input table on both AVRs, bit-identical to the C multiply; 2x fewer cycles than quarter squares on the ATtiny85 for the same output | in the potato stack for multiplier-less CPUs ([details](../experiments/e46/README.md)) |
 | E43b predict 4-bit tolerance from statistics | Weights alone: Spearman ρ −0.37 to −0.42 across layers (prediction ρ ≥ 0.8 failed); activation-weighted error is anti-correlated (−0.83); depth predicts (ρ −0.87 without the last layer); nothing predicts the matrix types | measure, do not predict; use a depth prior ([details](../experiments/e43/README.md)) |
 | E26 codebook weights | Speed: 13.5 cycles per weight on both AVRs with the lookup-table dot (3.7 G cycles per Gemma token against 13.4 G for quarter squares; 1.5x faster than MULS). Quality: k-means codebook at 4.5 bits 1.0x to 1.7x nf4's KL (prediction 0.5x to 0.8x failed); 2.5 bits breaks every model | speed yes, quality no: use where 4 bits is tolerated ([details](../experiments/e26/README.md)) |
 
@@ -175,7 +176,7 @@ First pass from existing data (`experiments/e46/frontier.py`, Qwen3-1.7B on the 
 
 | ID | Test | Prediction |
 | --- | --- | --- |
-| E46a | Measure the exact 8-bit lookup dot on the AVRs as a whole kernel (not from its parts), and check it matches q8_0 bit for bit | 25 to 27 cycles per weight on a 2,048-row matrix; identical integers |
+| E46a | Measure the exact 8-bit lookup dot on the AVRs as a whole kernel (not from its parts), and check it matches q8_0 bit for bit | 25 to 27 cycles per weight on a 2,048-row matrix; identical integers. **Held:** 25.4 per weight + 2,597 per input table (26.7 on 2,048 rows), exact ([details](../experiments/e46/README.md)) |
 | E46b | The planner: per matrix (not per layer) kernel and format for each CPU, minimizing cycles per token under a KL budget and the CPU's RAM / flash; output a plan file like Adaptive-Quantization's | on the ATmega328P: MULS for most matrices, compiled weights only where flash allows |
 | E46c | Histogram-aware cost for compiled weights: cycles per matrix from its value histogram (zeros, powers of two, sums of two) | predicts the compiled cost of a matrix within 10 % |
 | E46d | q3pi runs a mixed plan (per-matrix format and kernel) | confirms the predicted KL within the error budget's 6 % |
