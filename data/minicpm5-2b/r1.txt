@@ -1,0 +1,6 @@
+positions compared: 219 (stride 8, up to 1744)
+logit max abs diff: 6.765e-05   mean abs diff: 3.594e-06
+max abs diff in last 25% positions: 6.765e-05
+top1 agreement: 1.0000   KL(hf||q3) mean 6.777e-12 max 1.845e-10
+HF ppl over sampled positions: 8.1766
+R1: PASS
