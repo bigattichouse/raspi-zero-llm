@@ -78,6 +78,9 @@ The full catalogue of game-engine techniques considered (26, with sources): [eng
 | A low-resolution version first | Mipmapping | Low-rank "coarse logits" to pre-select vocabulary | The LM head has no dominant directions: top-1 only 57 %. |
 | Bit-level exponential | Schraudolph 1999 (a neural-network paper, not a game) | exp written straight into the float bits | Too crude (KL 8e-4); replaced by the table + cubic. |
 | Log-domain multiply + correction steps | The Quake "seed + Newton step" idea, applied to multiplication | Every multiply in the model via Mitchell / the iterative log multiplier | Quality fine at 3 steps (KL 3e-6), but slower than hardware multipliers everywhere tested: a technique for silicon. |
+| Skip near-zero FFN activations (E25) | Quake span buffer (zero overdraw); sparse matrices (1977) | Zero the smallest 25 % to 70 % of FFN inputs per token (TEAL-style) | 25 % of the down-projection input already costs KL 2.5e-3 to 7.6e-3 (as much as Q8_0 weights) for 8 % fewer FFN bytes. |
+| Weights as ±2^a ± 2^b (E24d) | Shift-and-add multipliers; follow-up to compiled weights | One-byte codes, multiply = two table shifts and an add | 49.4 cycles/MAC on the AVRs, a tie with exact quarter squares, at 10x the KL of Q8_0. |
+| Weights streamed from storage (E24b) | Overlays, bank switching (1970s to 80s) | Qwen3-1.7B with 1 GB of memory, weights reread from disk | 14.0 s/token against 0.29 s in RAM: the decode rereads the whole file every token. |
 | Baking (precompute what does not change) | Quake (lightmaps), Half-Life 2 (radiosity normal mapping) | Precompute layer-0 projections for every token | Rejected on paper: saves about 1.4 % of compute for 1.6 GB of memory, the wrong trade on a Pi. |
 
 ### Not from a game, but it won on the CPU with no multiplier
