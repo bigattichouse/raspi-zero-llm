@@ -29,6 +29,10 @@ The KL of an approximation grows with the square of its error, KL ≈ c·ε², o
 
 So one measurement of an operation on a new model gives its constant, and the rest of that operation's levels can be predicted.
 
+## A fourth model (E41)
+
+MiniCPM5-2B (Llama, 42 layers, no q/k norm) costs 0.90x Qwen3-1.7B's KL per level on average (0.18x to 2.27x), not the 1.5x its depth predicted; int8 KV costs it 10x to 100x less, attention culling 2x more. Every level stays in its class. Details: [experiments/e41](../experiments/e41/README.md).
+
 ## Limits
 
 - Three models, two families, all dense transformers up to 1.7B; hybrid attention (Qwen3.5) is not tested.

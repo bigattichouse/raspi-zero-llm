@@ -1,0 +1,9 @@
+[1/9] {'attcull': 't20', 'kvq': 'off', 'ATTBOUND': '0'} -> kl -3.178e-10 top1 1.0000
+[2/9] {'attcull': 't16', 'kvq': 'off', 'ATTBOUND': '0'} -> kl 5.012e-10 top1 1.0000
+[3/9] {'attcull': 't12', 'kvq': 'off', 'ATTBOUND': '1'} -> kl 1.983e-06 top1 0.9994
+[4/9] {'attcull': 't8', 'kvq': 'off', 'ATTBOUND': '0'} -> kl 2.660e-03 top1 0.9788
+[5/9] {'attcull': 't4', 'kvq': 'off', 'ATTBOUND': '0'} -> kl 1.486e-01 top1 0.8453
+[6/9] {'attcull': 'off', 'kvq': 'q8old', 'ATTBOUND': '0'} -> kl 2.051e-05 top1 0.9994
+[7/9] {'attcull': 'off', 'kvq': 'q8all', 'ATTBOUND': '0'} -> kl 1.376e-04 top1 0.9994
+[8/9] {'attcull': 'off', 'kvq': 'q4old', 'ATTBOUND': '0'} -> kl 4.802e-03 top1 0.9725
+[9/9] {'attcull': 'off', 'kvq': 'q4all', 'ATTBOUND': '0'} -> kl 3.798e-02 top1 0.9192
