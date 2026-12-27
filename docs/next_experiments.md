@@ -89,6 +89,26 @@ Any change whose KL is at the noise floor (below about 1e-6) is free in quality,
 | attention culling at t20 / t16 instead of t12 | KL about 1e-9, near the floor (E17) | fewer exp and value terms skipped, but with no quality cost |
 | GELU / SiLU and rsqrt / rcp in int16 fixed point (the same tables) | not tested | soft-float operations on CPUs without an FPU |
 
+## Bits by what a weight is for (E43, from ../mixtape)
+
+The mixtape plato experiments (`../mixtape/sources/plato-2026/BITS-MEMORISED-VS-GENERALISED.md`, `docs/plato-algorithms.md`) found that what a weight is for sets its bits. A memorising part saturates at about 2 to 3.6 bits of information per weight, so it is better built from more, lower-precision weights (trained long at equal file: 1-bit −6.29 dB against 6-bit −5.72). A generalising part (a rule reused by every input) loses from coarse weights, and width does not buy it back. The best precision differs per unit and can be predicted from data before training (AUC 0.94). Two cautions transfer directly: rounding a trained float model loses 1.1 to 1.7 dB against low-bit training (this project's 4-bit results), and wider low-bit models need long training ending at learning rate about 0.
+
+Already in this project's data (E22, Qwen3-1.7B, one matrix type at q4_0 in all 28 layers, the rest q8_0):
+
+| Part | Weights | Extra KL | Extra KL per million weights |
+| --- | --- | --- | --- |
+| attention q / k / v / o | 352 M | 9.7e-2 | 2.8e-4 (v alone: 1.0e-3) |
+| FFN gate / up / down | 1,057 M | 1.1e-1 | 1.0e-4 |
+
+FFN weights (read in the literature as the model's key-value memory) tolerate 4 bits 2.6x better per weight than attention weights; the value projection is the most sensitive matrix, 10x the FFN.
+
+| ID | Test | Prediction |
+| --- | --- | --- |
+| E43a | The same per-type scan on MiniCPM5-2B ("reasons well, holds few facts") | its FFN is more sensitive per weight than Qwen3-1.7B's (less memory, more rule); attention similar |
+| E43b | Predict each matrix's bits from its weights alone (no KL runs): kurtosis, share of block maxima, per-row scale spread, as the mixtape song profiler does | rank correlation ≥ 0.8 with the measured per-matrix KL of E22 |
+| E43c | Width at low bits, without retraining: at equal bytes, a larger model at 4 bits against a smaller one at 8 (E23 shows this on the Pi 3B); in cycles, E26 makes a 4-bit weight 3.6x cheaper than an 8-bit one on a multiplier-less CPU | at equal cycles per token on the ATtiny85, Qwen3-1.7B codebook-4-bit beats Qwen3-0.6B Q8 on tasks |
+| E43d | Low-bit training instead of rounding: QAT / distillation of the FFN at 2 to 4 bits (GPU; the GPU is shared with mixtape) | FFN at 2 to 3 bits reaches q4_0-level KL or better |
+
 ## Order of work
 
 1. E24a, E24b, E24c, E24d: the tiny tests (done).
