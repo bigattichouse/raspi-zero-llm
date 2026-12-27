@@ -48,7 +48,7 @@ E24d (follow-up to E24c): weights restricted to ±2^a ± 2^b, one byte each. **R
 | --- | --- | --- |
 | E25 FFN activation skipping | 25 % of the down-projection input (smallest magnitudes) costs KL 2.5e-3 to 7.6e-3 on the three models, as much as Q8_0 weights, for 8 % fewer FFN bytes; gate/up skipping is 4x to 13x worse. Prediction (≤ 1e-4) failed: TEAL's "small loss" is a perplexity statement | not in the stack ([details](../experiments/e25/README.md)) |
 | E41 MiniCPM5-2B | Llama path in q3lm and q3pi; R1 check passes (top-1 100 %, KL 6.8e-12); eval perplexity 8.26 (Qwen3-1.7B 12.3); Q8_0 q3pi file 2,684 MB; design sweep running | in progress |
-| E26 codebook weights | predictions written ([`experiments/e26/predictions.txt`](../experiments/e26/predictions.txt)) | in progress |
+| E26 codebook weights | Speed: 13.5 cycles per weight on both AVRs with the lookup-table dot (3.7 G cycles per Gemma token against 13.4 G for quarter squares; 1.5x faster than MULS). Quality: k-means codebook at 4.5 bits 1.0x to 1.7x nf4's KL (prediction 0.5x to 0.8x failed); 2.5 bits breaks every model | speed yes, quality no: use where 4 bits is tolerated ([details](../experiments/e26/README.md)) |
 
 ## 2000s and 2010s sweep (E32 to E40)
 

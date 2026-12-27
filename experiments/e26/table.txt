@@ -1,0 +1,9 @@
+gemma       vq2m  KL 5.631e-01  top1 70.0 %  ppl_ratio 1.4435  drop 0.000
+gemma       vq2   KL 6.013e-01  top1 69.5 %  ppl_ratio 1.5195  drop 0.000
+gemma       vq4   KL 1.433e+01  top1 3.1 %  ppl_ratio 424985.5181  drop 0.000
+qwen3-0.6b  vq2m  KL 1.921e-01  top1 77.9 %  ppl_ratio 1.1185  drop 0.000
+qwen3-0.6b  vq2   KL 1.948e-01  top1 77.4 %  ppl_ratio 1.1105  drop 0.000
+qwen3-0.6b  vq4   KL 6.094e+00  top1 9.1 %  ppl_ratio 258.5749  drop 0.000
+qwen3-1.7b  vq2m  KL 2.492e-01  top1 80.6 %  ppl_ratio 1.1964  drop 0.000
+qwen3-1.7b  vq2   KL 2.736e-01  top1 79.7 %  ppl_ratio 1.2475  drop 0.000
+qwen3-1.7b  vq4   KL 9.349e+00  top1 2.0 %  ppl_ratio 4380.4107  drop 0.000
