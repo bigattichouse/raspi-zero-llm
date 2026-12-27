@@ -62,6 +62,7 @@ As of 2026-12-27. "Status" refers to this project: **used** (in the potato stack
 
 | Work | Finding | What this project takes | Status |
 | --- | --- | --- | --- |
+| `../Adaptive-Quantization` (SNR-aware mixed-precision GGUF planner) | measure every tensor at every level; give each tensor the cheapest level that meets a quality floor (P5-weighted SNR) or a size budget; write a llama-quantize tensor-type file | E46: the same planner over kernels and formats, costed in cycles per token per CPU, with quality from measured KL | planned (first pass computed) |
 | `../mixtape` plato experiments (`sources/plato-2026/BITS-MEMORISED-VS-GENERALISED.md`, `docs/plato-algorithms.md`) | What a weight is for sets its bits: memorising parts saturate at about 2 to 3.6 bits per weight and are better built from more, lower-precision weights (1-bit −6.29 dB against 6-bit −5.72 at equal file); rule-like parts are not. The best precision per unit can be predicted before training (AUC 0.94). Rounding a trained float model loses 1.1 to 1.7 dB against low-bit training | E43: per-part bits; the E22 data already shows FFN weights tolerating 4 bits 2.6x better per weight than attention | E43 planned; first evidence in E22 |
 | `../morsel`, `../bitshift` (cited in the mixtape note) | 1-bit weights fail for a language skill at every size; 4 bits (16 levels) comes within 0.18 bits per character of float; 1-bit activations cause most of the loss | supports keeping attention and activations at 8 bits | noted |
 

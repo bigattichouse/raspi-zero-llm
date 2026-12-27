@@ -145,6 +145,41 @@ What each could do for a small LLM:
 | E45c | A cascade: a small model answers, the large one only when the small one is unsure | Gemma 3 270M or Qwen3-0.6B first; escalate to Qwen3-1.7B when the top probability is below τ; agreement with the large model alone against the share of tokens escalated (lossy, unlike E19) | 90 % agreement with under 30 % of tokens escalated |
 | E45d | Do not run when nothing is asked | The stack's idle and wake costs on the Pi (model mapped, KV allocated, first-token latency from cold and from warm page cache) | first token from a warm cache under 1 s on a Pi 400 for Qwen3-0.6B |
 
+## A kernel and a format per layer (E46, from ../Adaptive-Quantization)
+
+`../Adaptive-Quantization` (the author's SNR-aware GGUF planner) measures every tensor at every GGUF level and assigns each tensor the cheapest level that meets a quality floor (P5-weighted SNR) or a size budget, written as a `--tensor-type-file` for llama-quantize. E46 extends it in two ways: the choice is a **kernel and a format** per matrix (not only a format), and the cost is **cycles per token on the target CPU** plus bytes, not only size. Quality comes from measured KL per part (E22-style scan; E43b showed statistics do not predict it), and KLs add (spec §9).
+
+The menu, with measured costs (simavr cycles per weight; bytes per weight):
+
+| Kernel / format | ATtiny85 | ATmega328P | Bytes | Quality | Cost depends on |
+| --- | --- | --- | --- | --- | --- |
+| q8, C multiply | 151.3 | 21.0 (MULS) | 1.06 | q8_0 | nothing |
+| q8, quarter squares | 50.0 | 50.0 | 1.06 + 1 KB table | q8_0 | nothing |
+| **q8, exact lookup** (a 256-entry product table per input, built by additions: 2,588 cycles; one lookup + add per weight) | **25 + 2,588 / rows** | 25 + 2,588 / rows | 1.06 + 512 B RAM per input | q8_0 (exact) | rows per input |
+| q8, compiled weights (E24c) | 28.5 | 15.9 | 55 (code) | q8_0 | the histogram (zeros, powers of two are cheaper) |
+| 4-bit pairs, lookup (E26; q4_0 / nf4 / codebook) | 12.5 + 9,200 / (2 · rows) | 12.5 + 7,223 / (2 · rows) | 0.56 | 4-bit KL per part | rows per input |
+
+First pass from existing data (`experiments/e46/frontier.py`, Qwen3-1.7B on the ATtiny85, per-layer choice between exact q8 lookup and 4-bit lookup, quality from the E22 per-layer scan):
+
+| Plan | G cycles per token | Predicted KL |
+| --- | --- | --- |
+| all q8, quarter squares (E11) | 86.0 | 1.6e-3 |
+| all q8, compiled weights | 49.0 | 1.6e-3 (and 55 bytes per weight) |
+| **all q8, exact lookup** | **43.9** | **1.6e-3** |
+| 8 most tolerant layers at 4-bit lookup | 39.1 | 2.1e-2 |
+| all layers at 4-bit lookup | 27.0 | 1.8e-1 |
+
+- **The exact 8-bit lookup is a free 2x on the ATtiny85** (86.0 to 43.9 G cycles, same output), and beats compiled weights at 1 byte per weight. It needs one 512-byte table per input element in RAM (3 MB for a 6,144-wide input).
+- Per-layer 4-bit adds less: 11 % fewer cycles costs 13x the KL; with today's 4-bit formats the 8-bit lookup is the plan, and 4-bit is for memory, not speed.
+- On the ATmega328P the menu reorders (MULS 21 beats the lookup's 25), so the plan is per CPU, as Adaptive-Quantization's is per model.
+
+| ID | Test | Prediction |
+| --- | --- | --- |
+| E46a | Measure the exact 8-bit lookup dot on the AVRs as a whole kernel (not from its parts), and check it matches q8_0 bit for bit | 25 to 27 cycles per weight on a 2,048-row matrix; identical integers |
+| E46b | The planner: per matrix (not per layer) kernel and format for each CPU, minimizing cycles per token under a KL budget and the CPU's RAM / flash; output a plan file like Adaptive-Quantization's | on the ATmega328P: MULS for most matrices, compiled weights only where flash allows |
+| E46c | Histogram-aware cost for compiled weights: cycles per matrix from its value histogram (zeros, powers of two, sums of two) | predicts the compiled cost of a matrix within 10 % |
+| E46d | q3pi runs a mixed plan (per-matrix format and kernel) | confirms the predicted KL within the error budget's 6 % |
+
 ## Order of work
 
 1. E24a, E24b, E24c, E24d: the tiny tests (done).

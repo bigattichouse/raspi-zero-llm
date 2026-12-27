@@ -1,0 +1,12 @@
+cycles per layer (M): {'q8 quarter squares': 2517, 'q8 compiled': 1434, 'q8 lookup (exact)': 1290, 'q4 lookup': 686}
+
+Qwen3-1.7B on the ATtiny85, cycles per token (G), LM head at 8-bit lookup:
+  all q8, quarter squares:        86.0 G   KL 1.6e-03
+  all q8, compiled weights:       49.0 G   KL 1.6e-03   (55 bytes of code per weight)
+   0 layers q4 lookup, rest q8 lookup:   43.9 G   predicted KL 1.6e-03
+   4 layers q4 lookup, rest q8 lookup:   41.5 G   predicted KL 9.1e-03
+   8 layers q4 lookup, rest q8 lookup:   39.1 G   predicted KL 2.1e-02
+  12 layers q4 lookup, rest q8 lookup:   36.7 G   predicted KL 4.2e-02
+  16 layers q4 lookup, rest q8 lookup:   34.2 G   predicted KL 6.7e-02
+  20 layers q4 lookup, rest q8 lookup:   31.8 G   predicted KL 9.5e-02
+  28 layers q4 lookup, rest q8 lookup:   27.0 G   predicted KL 1.8e-01
