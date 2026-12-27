@@ -58,6 +58,18 @@ The same filter: fewer bytes read, fewer cycles per token on a CPU without SIMD 
 | E39 | Early exit: stop at a middle layer when the prediction is already settled | BranchyNet (2016); CALM (2022) | Top-1 agreement of the LM head applied after each layer, against the final layer | Middle layers agree at 30 % to 60 %; gains need a confidence test that costs quality |
 | E40 | Roofline per board: compute and bandwidth ceilings, cycles per token per kernel | Williams, Waterman, Patterson (2009) | A roofline for x86, Pi Zero, Pi 3, Pi 400 from measured numbers | Every decode kernel sits under the bandwidth roof on the Pis |
 
+## A new model: MiniCPM5-2B (E41)
+
+`openbmb/MiniCPM5-2B` is a plain `LlamaForCausalLM` (Qwen3 without q/k norm): D 2048, FF 6144, 16 heads of 128, 2 KV heads, 42 layers, 130,560-token untied LM head, 2.52 B parameters (about 2.7 GB in Q8_0: a 4 GB Pi 400, not the 1 GB boards). Its width equals Qwen3-1.7B's, so it isolates three questions:
+
+| Question | Test | Prediction |
+| --- | --- | --- |
+| Does damage add up per layer? | The E2/E20 single-factor KLs, against Qwen3-1.7B (same width, 28 layers) | KL about 1.5x Qwen3-1.7B's for each factor (42 / 28 layers) |
+| Is q/k norm what keeps int8 activations and attention culling safe? | E12 (W8A8) and E17 (attention culling) | Higher KL than Qwen3 for both; no change for the math functions |
+| Does a "reasoning, few facts" model gain more from retrieval? | E31 BM25 retrieval on fact questions, against Qwen3-1.7B | Larger gain than Qwen3-1.7B |
+
+Its 2 KV heads make old-context int8 (E18) save little memory. Engine work: a `llama` path in `q3lm` and `make_q3pi.py` (the Qwen3 path without q/k norm, untied head).
+
 ## Order of work
 
 1. E24a, E24b, E24c: the tiny tests (done). E24d next.
