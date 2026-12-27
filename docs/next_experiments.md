@@ -78,6 +78,17 @@ The same filter: fewer bytes read, fewer cycles per token on a CPU without SIMD 
 
 Its 2 KV heads make old-context int8 (E18) save little memory. Engine work: a `llama` path in `q3lm` and `make_q3pi.py` (the Qwen3 path without q/k norm, untied head).
 
+## Noise-level savings (E42)
+
+Any change whose KL is at the noise floor (below about 1e-6) is free in quality, so it joins the stack even when it saves only a little time. Measure each one's KL, then its cycles per token (simulated CPUs) and µs per token (x86 scalar, later the Pi); keep all that stay at the floor, and confirm the combined stack once with the error budget.
+
+| Candidate | Known so far | Saving to measure |
+| --- | --- | --- |
+| exp: int16 table + cubic (E24a), with its −1.1e-5 bias removed | max error 5.3e-5; KL not yet measured | 2,195 cycles per call on the ATtiny85 (0.15 % of a token) |
+| exp: shift-add, 20 steps (E24a) | error 1.1e-6, same as the stack's table | 1,664 cycles per call on the ATtiny85 |
+| attention culling at t20 / t16 instead of t12 | KL about 1e-9, near the floor (E17) | fewer exp and value terms skipped, but with no quality cost |
+| GELU / SiLU and rsqrt / rcp in int16 fixed point (the same tables) | not tested | soft-float operations on CPUs without an FPU |
+
 ## Order of work
 
 1. E24a, E24b, E24c, E24d: the tiny tests (done).
