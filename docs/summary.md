@@ -88,6 +88,7 @@ The full catalogue of game-engine techniques considered (26, with sources): [eng
 | Technique | Came from | Effect |
 | --- | --- | --- |
 | Quarter-square multiplication tables | Mathematical tables of 1690 to 1820, used again on 8-bit computers | Exact, and 2.8x faster than software multiply on an ATtiny85; for hardware without a multiplier. |
+| Exact 8-bit lookup (E46a) | Multiplication tables; T-MAC and LUT-GEMM (table-lookup inference) | A 256-entry product table per input, built by additions; each weight one lookup and an add: 25.4 cycles on an ATtiny85, bit-identical, 2x fewer cycles per token than quarter squares (Qwen3-1.7B: 43.9 G against 86.0 G). The best exact method on a CPU without a multiplier. |
 | Compiled weights (E24c) | Compiled sprites (1980s PC games) | Exact, 1.75x faster than quarter squares on an ATtiny85 (7.8 G against 13.6 G cycles per Gemma token), but 55 bytes of flash per weight: too large for a model. |
 | Shift-add exp, CORDIC (E24a) | Meggitt (1962), Volder (1959), HP-35 (1972) | Shift-add matches the float table's accuracy at 1.8x its speed on an ATtiny85, but exp is under 1 % of a token: no change. |
 
