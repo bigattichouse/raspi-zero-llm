@@ -109,6 +109,23 @@ FFN weights (read in the literature as the model's key-value memory) tolerate 4 
 | E43c | Width at low bits, without retraining: at equal bytes, a larger model at 4 bits against a smaller one at 8 (E23 shows this on the Pi 3B); in cycles, E26 makes a 4-bit weight 3.6x cheaper than an 8-bit one on a multiplier-less CPU | at equal cycles per token on the ATtiny85, Qwen3-1.7B codebook-4-bit beats Qwen3-0.6B Q8 on tasks |
 | E43d | Low-bit training instead of rounding: QAT / distillation of the FFN at 2 to 4 bits (GPU; the GPU is shared with mixtape) | FFN at 2 to 3 bits reaches q4_0-level KL or better |
 
+## Voice on very small hardware (E44, from bog.cool)
+
+[bog.cool](https://github.com/mitcr006/bog.cool) runs offline English voice commands on an ESP32-S3 (240 MHz dual core, 8 MB PSRAM, 32 MB flash) with Espressif's quantised MultiNet 7 (esp-sr), plus a 6-voice procedural synth and a spring-physics face. What it does that transfers:
+
+- **A closed set, changed at run time from text.** MultiNet takes its phrase list as text (`esp_mn_commands_add`) and only ever answers with one of those phrases. That is grammar-constrained output (E31) on the recognition side. Its LLM path (`v2/describe_a_fidget`) asks a cloud model for a schema-valid JSON design and repairs it with validator feedback, up to 3 times; the same schema and validator are a ready capability test for a potato model (E31: can Qwen3-0.6B or Gemma 3 270M, constrained to the schema, produce valid designs?).
+- **Generate, do not store.** Sound and motion are synthesised from a few parameters, not stored assets: the opposite of the memorising cassette, and the reason it fits.
+
+The neural-voice counterpart is already here: `../model/Soprano-80M` is a text-to-speech model with a standard Qwen3 LM (D 512, 17 layers, 4 heads, 1 KV head, 8,192 audio tokens, untied head) and a Vocos decoder. Its codec runs at about 15 tokens per second of speech, so real time needs 15 LM tokens per second at about 75 M weight MACs each (1.1 G MACs/s).
+
+| ID | Test | Prediction |
+| --- | --- | --- |
+| E44a | Soprano LM in q3lm and q3pi (qwen3 path, untied head): R1 check, then the potato stack's KL on its audio tokens | audio tokens tolerate the stack like text (KL in the same class as Qwen3-0.6B) |
+| E44b | Real-time factor on each machine from bytes and cycles per token: Q8_0 80 MB, codebook 4-bit about 45 MB; 15 tokens/s needs 0.7 to 1.2 GB/s of weight reads | Pi 3 / Pi 400: real time at 4 bits; Pi Zero: 2x to 4x slower than real time; ESP32-S3: not real time (flash and PSRAM bandwidth, and 32 MB flash holds only a ≤ 2.5-bit model) |
+| E44c | The Vocos decoder's cost per token (not an LLM; convolution and iSTFT) | under a quarter of the LM's cost per token |
+
+The user's codebook work on Soprano (`../model/Soprano-80M/codebook-lossless*`) is the first thing to read before E44.
+
 ## Order of work
 
 1. E24a, E24b, E24c, E24d: the tiny tests (done).
