@@ -1,0 +1,42 @@
+Os attiny85 M0: /usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x800608 of /tmp/tmp.qTCgurfZlx/b.elf section `.bss' is not within region `data'
+/usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x800608 of /tmp/tmp.qTCgurfZlx/b.elf section `.bss' is not within region `data'
+collect2: error: ld returned 1 exit status | /usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x800608 of /tmp/tmp.kSBFhneISd/b.elf section `.bss' is not within region `data'
+/usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x800608 of /tmp/tmp.kSBFhneISd/b.elf section `.bss' is not within region `data'
+collect2: error: ld returned 1 exit status
+Os attiny85 M1: /usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x8005c8 of /tmp/tmp.g61FGtSWgK/b.elf section `.bss' is not within region `data'
+/usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x8005c8 of /tmp/tmp.g61FGtSWgK/b.elf section `.bss' is not within region `data'
+collect2: error: ld returned 1 exit status | /usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x8005c8 of /tmp/tmp.N5wOKLhmCx/b.elf section `.bss' is not within region `data'
+/usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x8005c8 of /tmp/tmp.N5wOKLhmCx/b.elf section `.bss' is not within region `data'
+collect2: error: ld returned 1 exit status
+Os attiny85 M2: /usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x8005c8 of /tmp/tmp.slzeG1UuRR/b.elf section `.bss' is not within region `data'
+/usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x8005c8 of /tmp/tmp.slzeG1UuRR/b.elf section `.bss' is not within region `data'
+collect2: error: ld returned 1 exit status | /usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x8005c8 of /tmp/tmp.Gi3Bh04fHT/b.elf section `.bss' is not within region `data'
+/usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x8005c8 of /tmp/tmp.Gi3Bh04fHT/b.elf section `.bss' is not within region `data'
+collect2: error: ld returned 1 exit status
+Os atmega328p M0: text=592 data=128 1841 1 | text=592 data=128 3597 1
+Os atmega328p M1: text=640 data=64 709 1 | text=640 data=64 1381 1
+Os atmega328p M2: text=1726 data=64 1653 1 | text=1726 data=64 3253 1
+O2 attiny85 M0: /usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x800608 of /tmp/tmp.mWYDk8MKBj/b.elf section `.bss' is not within region `data'
+/usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x800608 of /tmp/tmp.mWYDk8MKBj/b.elf section `.bss' is not within region `data'
+collect2: error: ld returned 1 exit status | /usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x800608 of /tmp/tmp.manMxX4Lgh/b.elf section `.bss' is not within region `data'
+/usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x800608 of /tmp/tmp.manMxX4Lgh/b.elf section `.bss' is not within region `data'
+collect2: error: ld returned 1 exit status
+O2 attiny85 M1: /usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x8005c8 of /tmp/tmp.Kp5ILbfOmv/b.elf section `.bss' is not within region `data'
+/usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x8005c8 of /tmp/tmp.Kp5ILbfOmv/b.elf section `.bss' is not within region `data'
+collect2: error: ld returned 1 exit status | /usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x8005c8 of /tmp/tmp.PV8SaY57BZ/b.elf section `.bss' is not within region `data'
+/usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x8005c8 of /tmp/tmp.PV8SaY57BZ/b.elf section `.bss' is not within region `data'
+collect2: error: ld returned 1 exit status
+O2 attiny85 M2: /usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x8005c8 of /tmp/tmp.JSAkYZeVCl/b.elf section `.bss' is not within region `data'
+/usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x8005c8 of /tmp/tmp.JSAkYZeVCl/b.elf section `.bss' is not within region `data'
+collect2: error: ld returned 1 exit status | /usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x8005c8 of /tmp/tmp.l8SqwBkCvk/b.elf section `.bss' is not within region `data'
+/usr/lib/gcc/avr/14.3.0/../../../avr/bin/ld: address 0x8005c8 of /tmp/tmp.l8SqwBkCvk/b.elf section `.bss' is not within region `data'
+collect2: error: ld returned 1 exit status
+O2 atmega328p M0: text=608 data=128 1673 1 | text=608 data=128 3253 1
+O2 atmega328p M1: text=656 data=64 709 1 | text=656 data=64 1381 1
+O2 atmega328p M2: text=1754 data=64 1663 1 | text=1754 data=64 3263 1
+Os attiny85 M0: text=548 data=128 1839 1 | text=548 data=128 3595 1
+Os attiny85 M1: text=628 data=64 5166 1 | text=628 data=64 10006 1
+Os attiny85 M2: text=1684 data=64 1652 1 | text=1684 data=64 3252 1
+O2 attiny85 M0: text=626 data=128 1671 1 | text=626 data=128 3251 1
+O2 attiny85 M1: text=702 data=64 5164 1 | text=702 data=64 10004 1
+O2 attiny85 M2: text=1774 data=64 1662 1 | text=1774 data=64 3262 1

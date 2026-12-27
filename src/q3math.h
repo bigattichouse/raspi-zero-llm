@@ -24,10 +24,10 @@
 
 /* ---------- factors and levels ---------- */
 
-enum { F_RSQRT, F_RCP, F_EXP, F_GELU, F_TRIG, F_SIMD, F_WQ, F_MUL, F_SILU, F_AQ, F_LMCULL, F_ATTCULL, F_KVQ, F_COUNT };
+enum { F_RSQRT, F_RCP, F_EXP, F_GELU, F_TRIG, F_SIMD, F_WQ, F_MUL, F_SILU, F_AQ, F_LMCULL, F_ATTCULL, F_KVQ, F_FFCULL, F_COUNT };
 
 static const char *const Q3_FACTOR_NAMES[F_COUNT] = {
-    "rsqrt", "rcp", "exp", "gelu", "trig", "simd", "wq", "mul", "silu", "aq", "lmcull", "attcull", "kvq"};
+    "rsqrt", "rcp", "exp", "gelu", "trig", "simd", "wq", "mul", "silu", "aq", "lmcull", "attcull", "kvq", "ffcull"};
 
 enum { RSQ_EXACT, RSQ_QUAKE0, RSQ_QUAKE1, RSQ_QUAKE2, RSQ_HW0, RSQ_HW1, RSQ_TAB1 };
 enum { RCP_EXACT, RCP_SEED0, RCP_SEED1, RCP_SEED2, RCP_HW0, RCP_HW1, RCP_TAB1 };
@@ -35,7 +35,7 @@ enum { EXP_EXACT, EXP_SCHRAUDOLPH, EXP_POLY3, EXP_POLY5, EXP_TAB8P3, EXP_TAB64P2
 enum { GELU_EXACT, GELU_PADE3, GELU_PADE7, GELU_SIGEXP, GELU_F16TAB, GELU_LIN256, GELU_LIN1024, GELU_LIN256U, GELU_LIN1024U };
 enum { TRIG_EXACT, TRIG_POLY_HI, TRIG_POLY_LO };
 enum { SIMD_SCALAR, SIMD_AVX2 };
-enum { WQ_F32, WQ_Q8_0, WQ_Q4_0, WQ_Q4S, WQ_Q4_1, WQ_NF4 };   /* weight format; not a math function */
+enum { WQ_F32, WQ_Q8_0, WQ_Q4_0, WQ_Q4S, WQ_Q4_1, WQ_NF4, WQ_POT1, WQ_POT2 };   /* weight format; not a math function */
 /* mul: exact = OpenBLAS (reference); custom = the q3 kernel with exact multiply
  * (checks the kernel); mitchell, lmul = approximate multiply in the q3 kernel. */
 enum { MUL_EXACT, MUL_CUSTOM, MUL_MITCHELL, MUL_LMUL, MUL_ILM1, MUL_ILM2, MUL_ILM3 };
@@ -54,6 +54,10 @@ enum { LMC_OFF, LMC_B05, LMC_B10, LMC_B20, LMC_B30 };
 /* attcull (E17): drop keys with score < max - T (T = 20, 16, 12, 8, 4 nats):
  * no exp and no value accumulation for them. */
 enum { ATC_OFF, ATC_T20, ATC_T16, ATC_T12, ATC_T8, ATC_T4 };
+/* ffcull (E25): per token, zero the fraction s of matmul inputs with the smallest
+ * magnitude, which equals skipping those weight columns. dNN: the down-projection
+ * input (after act(gate) * up); gNN: the gate/up input as well (TEAL-style). */
+enum { FFC_OFF, FFC_D25, FFC_D40, FFC_D50, FFC_D60, FFC_D70, FFC_G25, FFC_G40, FFC_G50 };
 /* kvq (E18): keys and values in int8 or int4 (block-32 per head row), for all
  * positions or only for positions older than 128 tokens ("level of detail"). */
 enum { KVQ_OFF, KVQ_Q8OLD, KVQ_Q8ALL, KVQ_Q4OLD, KVQ_Q4ALL };
@@ -65,13 +69,14 @@ static const char *const Q3_LEVELS[F_COUNT][10] = {
     {"exact", "pade3", "pade7", "sigexp", "f16tab", "lin256", "lin1024", "lin256u", "lin1024u", NULL},
     {"exact", "poly_hi", "poly_lo", NULL},
     {"scalar", "avx2", NULL},
-    {"f32", "q8_0", "q4_0", "q4s", "q4_1", "nf4", NULL},
+    {"f32", "q8_0", "q4_0", "q4s", "q4_1", "nf4", "pot1", "pot2", NULL},
     {"exact", "custom", "mitchell", "lmul", "ilm1", "ilm2", "ilm3", NULL},
     {"exact", "sigexp", "pade7", "f16tab", "pade3", "lin256", "lin1024", "lin256u", "lin1024u", NULL},
     {"f32", "q8b32", "q8row", NULL},
     {"off", "b05", "b10", "b20", "b30", NULL},
     {"off", "t20", "t16", "t12", "t8", "t4", NULL},
     {"off", "q8old", "q8all", "q4old", "q4all", NULL},
+    {"off", "d25", "d40", "d50", "d60", "d70", "g25", "g40", "g50", NULL},
 };
 
 typedef struct { int lv[F_COUNT]; } q3cfg;

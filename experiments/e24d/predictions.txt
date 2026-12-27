@@ -1,0 +1,6 @@
+E24d predictions, written 2026-12-27 before the runs.
+pot2 (44 levels, +-2^a +- 2^b, |code| <= 127, searched scale): fine steps (1 to 4) where most weights are,
+coarse steps (16) only near the block maximum. KL 3x to 10x that of q8_0, at least 10x lower than nf4, on all three models.
+pot1 (8 levels, +-2^a): a 3-bit logarithmic grid; KL above nf4.
+Speed (AVR): pot2 multiply = 2 shifts by a constant stored in the code byte; on the ATtiny85 a variable shift is a loop,
+so expect 35 to 60 cycles/MAC against 50 for quarter squares; it beats them only if the two shifts are table-driven.

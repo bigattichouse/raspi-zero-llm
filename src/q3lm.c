@@ -194,6 +194,47 @@ static void fake_quant(float *w, size_t n, int fmt) {
                 q = q < -8 ? -8 : (q > 7 ? 7 : q);
                 x[i] = q * best_d;
             }
+        } else if (fmt == WQ_POT1 || fmt == WQ_POT2) {
+            /* E24d: Q8_0 grid, each code restricted to +-2^a (pot1) or +-2^a +- 2^b (pot2),
+             * |code| <= 127, so a multiply is one or two shifts and an add. The scale is
+             * searched (amax / k, k = 64 .. 127) for the least squared error; one byte per code. */
+            static float near[2][128 * 16 + 1];   /* nearest allowed |code| for |x|/d, at 1/16 steps */
+            static int ready;
+            if (!ready) {
+                int lv[2][129], nlv[2] = {0, 0};
+                for (int v = 0; v <= 127; v++) {
+                    int u = v, nz = 0;   /* non-zero digits of the canonical signed-digit form */
+                    while (u) { if (u & 1) { nz++; u -= 2 - (u & 3); } u >>= 1; }
+                    if (nz <= 1) lv[0][nlv[0]++] = v;
+                    if (nz <= 2) lv[1][nlv[1]++] = v;
+                }
+                for (int t = 0; t < 2; t++)
+                    for (int i = 0; i <= 128 * 16; i++) {
+                        float a = i / 16.0f, bv = 0;
+                        for (int j = 0; j < nlv[t]; j++) if (fabsf(lv[t][j] - a) < fabsf(bv - a)) bv = (float)lv[t][j];
+                        near[t][i] = bv;
+                    }
+                ready = 1;
+            }
+            const float *NT = near[fmt == WQ_POT2];
+#define POT_NEAR(a) NT[(int)fminf((a) * 16.0f + 0.5f, 128.0f * 16.0f)]
+            float best_d = 0, best_e = INFINITY;
+            for (int k = 64; k <= 127; k++) {
+                float d = amax / (float)k;
+                if (d == 0) break;
+                float dh = fp16_to_f32(f32_to_fp16(d)), e = 0;
+                for (int i = 0; i < 32; i++) {
+                    float bv = POT_NEAR(fabsf(x[i]) / dh);
+                    float r = fabsf(x[i]) - bv * dh;
+                    e += r * r;
+                }
+                if (e < best_e) { best_e = e; best_d = dh; }
+            }
+            for (int i = 0; i < 32; i++) {
+                float bv = best_d ? POT_NEAR(fabsf(x[i]) / best_d) : 0.0f;
+                x[i] = copysignf(bv * best_d, x[i]);
+            }
+#undef POT_NEAR
         } else if (fmt == WQ_NF4) {
             /* NF4 (QLoRA): 16 levels at normal quantiles (bitsandbytes get_4bit_type("nf4")),
              * one fp16 absmax scale per 32 weights: 4.5 bits per weight. */
@@ -264,7 +305,7 @@ static float *load_f32(const char *name, size_t n, int plus_one) {
         int fmt = wq_for(name);
         if (fmt != WQ_F32) fake_quant(dst, n, fmt);
         /* ggml storage: q8_0 34 bytes and q4_0 18 bytes for each 32 weights; f32 32 bits */
-        g_wbits += (double)n * (fmt == WQ_Q8_0 ? 8.5 : (fmt == WQ_Q4_0 || fmt == WQ_Q4S || fmt == WQ_NF4) ? 4.5 : fmt == WQ_Q4_1 ? 5.0 : 32.0);
+        g_wbits += (double)n * (fmt == WQ_Q8_0 || fmt == WQ_POT1 || fmt == WQ_POT2 ? 8.5 : (fmt == WQ_Q4_0 || fmt == WQ_Q4S || fmt == WQ_NF4) ? 4.5 : fmt == WQ_Q4_1 ? 5.0 : 32.0);
         g_wcount += (double)n;
     }
     return dst;
@@ -708,6 +749,8 @@ static void attend(float *out, const float *q, int l, int lo, int p, int kvh) {
 static int g_capture_serial;
 
 /* Run T tokens at positions pos0..pos0+T-1. Output: final-normed hidden in W.h. */
+static void sparsify_rows(float *x, int T, int n, int lv);
+static double g_ffc_drop, g_ffc_all;
 static void forward(const int *tok, int T, int pos0) {
     if (T > W.cap || pos0 + T > MAXCTX) { fprintf(stderr, "error: context too long\n"); exit(1); }
     {
@@ -769,6 +812,7 @@ static void forward(const int *tok, int T, int pos0) {
         }
         /* Pre-FFN norm: gemma3 pre_feedforward_layernorm; qwen3 post_attention_layernorm. */
         rmsnorm_rows(W.h, W.x, ARCH == ARCH_GEMMA3 ? L->ln_pf : L->ln_pa, T, D);
+        if (Q3.lv[F_FFCULL] >= FFC_G25) sparsify_rows(W.h, T, D, Q3.lv[F_FFCULL]);
         matmul(W.g, W.h, L->wg, T, D, FF);
         matmul(W.u, W.h, L->wu, T, D, FF);
         {
@@ -787,6 +831,7 @@ static void forward(const int *tok, int T, int pos0) {
                 for (size_t i = 0; i < (size_t)T * FF; i++) W.g[i] *= W.u[i];
             TE(TC_OTHER);
         }
+        if (Q3.lv[F_FFCULL] != FFC_OFF) sparsify_rows(W.g, T, FF, Q3.lv[F_FFCULL]);
         matmul(W.o, W.g, L->wd, T, FF, D);
         if (ARCH == ARCH_GEMMA3) rmsnorm_rows(W.o, W.o, L->ln_ff, T, D);
         {
@@ -796,6 +841,34 @@ static void forward(const int *tok, int T, int pos0) {
         }
     }
     rmsnorm_rows(W.h, W.x, M.ln_final, T, D);
+}
+
+/* ffcull (E25): zero the n_drop smallest |x| of each row (quickselect on |x|). */
+static void sparsify_rows(float *x, int T, int n, int lv) {
+    static const float S[] = {0, 0.25f, 0.40f, 0.50f, 0.60f, 0.70f, 0.25f, 0.40f, 0.50f};
+    int nd = (int)(S[lv] * n);
+    if (nd <= 0) return;
+#pragma omp parallel for schedule(static)
+    for (int t = 0; t < T; t++) {
+        float *r = x + (size_t)t * n, *a = malloc(sizeof(float) * n);
+        for (int i = 0; i < n; i++) a[i] = fabsf(r[i]);
+        int lo = 0, hi = n - 1, k = nd - 1;   /* k-th smallest of a */
+        while (lo < hi) {
+            float p = a[(lo + hi) / 2];
+            int i = lo, j = hi;
+            while (i <= j) {
+                while (a[i] < p) i++;
+                while (a[j] > p) j--;
+                if (i <= j) { float s = a[i]; a[i] = a[j]; a[j] = s; i++; j--; }
+            }
+            if (k <= j) hi = j; else if (k >= i) lo = i; else break;
+        }
+        float thr = a[k];
+        int dropped = 0;
+        for (int i = 0; i < n && dropped < nd; i++) if (fabsf(r[i]) <= thr) { r[i] = 0; dropped++; }
+        free(a);
+    }
+    g_ffc_drop += (double)nd * T; g_ffc_all += (double)n * T;
 }
 
 /* ---------- token files ---------- */
@@ -1142,6 +1215,7 @@ static void print_json(const metrics_t *m, int T, int threads) {
         if (a[0]) printf("\"att_keys\":%llu,\"att_drop_frac\":%.6f,\"att_bound_skip_frac\":%.6f,",
                          (unsigned long long)a[0], (double)a[1] / a[0], (double)a[2] / a[0]);
     }
+    if (g_ffc_all > 0) printf("\"ffc_drop_frac\":%.6f,", g_ffc_drop / g_ffc_all);
     printf("\"wall_s\":%.2f}\n", m->wall_s);
 }
 

@@ -1,0 +1,6 @@
+E25 predictions, written 2026-12-27 before the runs (per-token oracle selection of the smallest |x|).
+Down-projection input only (dNN): KL grows with s; KL <= 1e-4 at s = 25 % on all three models,
+and 1e-4 to 1e-3 at s = 40 % to 50 % (TEAL 2024 reports 40 % to 50 % with small loss on larger models).
+Qwen3 (SiLU, gated) sparser than Gemma (GELU-tanh, gated): lower KL at the same s.
+Gate/up input too (gNN): 2x to 5x the KL of dNN at the same s (the norm output is dense).
+Bytes: dNN saves s/3 of the FFN weight bytes (down is 1 of 3 FFN matrices); gNN saves s of all FFN bytes.
