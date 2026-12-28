@@ -357,9 +357,37 @@ static void matvec(float *y, const qmat_t *W, const int8_t *xq, const float *xd)
  * activation vectors (xq[t] has W->cols values, xd[t] W->cols/32 scales). The
  * arithmetic for each (t, r) is the same as matvec_rows, so results are identical. */
 static void matmul_n(float *Y, const qmat_t *W, const int8_t *xq, const float *xd, int n) {
-    int nb = W->cols / 32, rows = W->rows;
-#pragma omp parallel for schedule(static) if (rows >= 256)
-    for (int r = 0; r < rows; r++) {
+    int nb = W->cols / 32, rows = W->rows, r0 = 0;
+#ifdef MATVEC_TWO_ROWS
+    /* ARMv6: two rows per pass, as in matvec_rows; same order per (t, r) (E48). */
+    for (; r0 + 1 < rows; r0 += 2) {
+        const uint8_t *row0 = W->p + (size_t)r0 * nb * 34, *row1 = row0 + (size_t)nb * 34;
+        float acc0[KMAX] = {0}, acc1[KMAX] = {0};
+        for (int b = 0; b < nb; b++) {
+            const uint8_t *blk0 = row0 + b * 34, *blk1 = row1 + b * 34;
+            PREFETCH_W(blk0);
+            PREFETCH_W(blk1);
+            uint16_t h0, h1;
+            memcpy(&h0, blk0, 2);
+            memcpy(&h1, blk1, 2);
+            float dw0 = h2f(h0), dw1 = h2f(h1);
+            for (int t = 0; t < n; t++) {
+                const int8_t *xb = xq + (size_t)t * W->cols + b * 32;
+                int32_t s0, s1;
+                dot32x2_i8((const int8_t *)(blk0 + 2), (const int8_t *)(blk1 + 2), xb, &s0, &s1);
+                float dx = xd[(size_t)t * nb + b];
+                acc0[t] += dw0 * dx * (float)s0;
+                acc1[t] += dw1 * dx * (float)s1;
+            }
+        }
+        for (int t = 0; t < n; t++) {
+            Y[(size_t)t * rows + r0] = acc0[t];
+            Y[(size_t)t * rows + r0 + 1] = acc1[t];
+        }
+    }
+#endif
+#pragma omp parallel for schedule(static) if (rows - r0 >= 256)
+    for (int r = r0; r < rows; r++) {
         const uint8_t *row = W->p + (size_t)r * nb * 34;
         float acc[KMAX] = {0};
         for (int b = 0; b < nb; b++) {

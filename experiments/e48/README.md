@@ -65,6 +65,8 @@ The engine was then at about 7.6 ns per weight (2,027 ms / 268 M), against 5.9 i
 | + two rows per pass in the decode loop (`dot32x2_i8`: one activation load and unpack for two weight rows; blocked GEMV from `../Compiled-Model`) | **0.65 tok/s, 1,537 ms/token** (1.32x on the step) | **2.61x** | identical |
 | + VFP RunFast (flush-to-zero, default NaN; `-DQ3_RUNFAST`) | 0.66 tok/s, 1,506 ms/token (2 %) | 2.66x | identical |
 
+Two rows per pass in the prompt path too (`matmul_n`): tokens identical, whole run 381 → 366 s (about 4 %, within what one run can show). Prompts already reuse each weight block across up to 9 positions, so there is less to gain.
+
 RunFast's 2 % is within what one run can show (run-to-run spread not measured); it stays an opt-in flag. The model rarely produces denormals, so the VFP11 rarely traps.
 
 The engine is now at about 5.7 ns per weight (1,537 ms / 268 M), the microbenchmark's single-row figure.

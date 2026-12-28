@@ -32,7 +32,7 @@ Last update: 2026-12-28 (E48 complete on the Pi Zero).
 | Multiple accumulators | pipelining on Cray-era vector machines | Two independent sums so each multiply-add does not wait for the previous one | on | 9.8 → 8.8 ns per weight |
 | Software prefetch | 1990s (`PLD`, `prefetch` instructions) | Requests weights 64 bytes ahead; the ARM11 has no hardware prefetcher | on | 8.8 → 5.9 ns per weight in the kernel |
 | Bit-twiddling instead of a table | classic float hacks | fp16 → fp32 from shifts and an add; the 256 KB table thrashed the 16 KB cache | on | Whole token 1.29x (0.38 → 0.49 tok/s), tokens identical |
-| Unroll-and-jam (register blocking) | 1970s compilers; BLAS; blocked GEMV in `../Compiled-Model` (8 rows per pass, 7.8x int8 on the i7) | Two weight rows per pass, so each activation load serves both | on | Whole token 1.32x (2,027 → 1,537 ms, 0.49 → 0.65 tok/s), tokens identical |
+| Unroll-and-jam (register blocking) | 1970s compilers; BLAS; blocked GEMV in `../Compiled-Model` (8 rows per pass, 7.8x int8 on the i7) | Two weight rows per pass, so each activation load serves both | on | Decode 1.32x (2,027 → 1,537 ms, 0.49 → 0.65 tok/s), tokens identical; in the prompt path about 4 % (within noise) |
 | VFP RunFast (flush-to-zero) | ARM11 VFP mode (early 2000s) | Denormals become zero instead of trapping to slow kernel code | off (opt-in `-DQ3_RUNFAST`) | 2 % (1,537 → 1,506 ms), tokens identical; within noise, so not the default |
 
 ## Visibility and level of detail (from game engines)
