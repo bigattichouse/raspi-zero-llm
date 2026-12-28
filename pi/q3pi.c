@@ -109,6 +109,18 @@ static void load(const char *path) {
 
 /* ---------- fp16 ---------- */
 static float H2F[65536];
+/* The same value as H2F[h], from bit operations for normal numbers: the 256 KB table
+ * does not fit the Pi Zero's caches (E48: 1.29x on the whole token). */
+static inline float h2f(uint16_t h) {
+    uint32_t e = (h >> 10) & 31;
+    if (e - 1u >= 30u) return H2F[h];   /* zero, subnormal, inf, nan */
+    uint32_t f = ((uint32_t)(h & 0x8000) << 16) | (((uint32_t)(h & 0x7fff) << 13) + 0x38000000u);
+    float v;
+    memcpy(&v, &f, 4);
+    return v;
+}
+static inline uint32_t f2u(float x) { uint32_t u; memcpy(&u, &x, 4); return u; }
+static inline float u2f(uint32_t u) { float x; memcpy(&x, &u, 4); return x; }
 static void h2f_init(void) {
     for (int i = 0; i < 65536; i++) {
         uint32_t s = (i >> 15) & 1, e = (i >> 10) & 31, m = i & 1023, f;
@@ -118,9 +130,9 @@ static void h2f_init(void) {
         memcpy(&v, &f, 4);
         H2F[i] = v;
     }
+    for (int i = 0; i < 65536; i++)
+        if (f2u(h2f((uint16_t)i)) != f2u(H2F[i]) && H2F[i] == H2F[i]) { fprintf(stderr, "error: h2f %04x\n", i); exit(1); }
 }
-static inline uint32_t f2u(float x) { uint32_t u; memcpy(&u, &x, 4); return u; }
-static inline float u2f(uint32_t u) { float x; memcpy(&x, &u, 4); return x; }
 /* Round a positive normal float to fp16 precision (10 mantissa bits). */
 static inline float to_half_prec(float x) { return u2f((f2u(x) + 0x1000u) & 0xffffe000u); }
 
@@ -244,12 +256,34 @@ static inline int32_t dot32_i8(const int8_t *a, const int8_t *b) {
     int32x2_t s2 = vadd_s32(vget_low_s32(s4), vget_high_s32(s4));
     return vget_lane_s32(vpadd_s32(s2, s2), 0);
 #endif
+#elif defined(__ARM_FEATURE_SIMD32)
+    /* ARMv6 (Pi Zero, Pi 1): SXTB16 unpacks bytes 0,2 (or 1,3 with ROR #8) into two
+     * int16 lanes, SMLAD adds both products; two accumulators hide SMLAD's latency.
+     * 2.0x the plain loop with PLD in the callers (E48). */
+    int32_t s0 = 0, s1 = 0;
+    for (int i = 0; i < 32; i += 4) {
+        uint32_t wa, wb, ua, ub, va, vb;
+        memcpy(&wa, a + i, 4);
+        memcpy(&wb, b + i, 4);
+        __asm__("sxtb16 %0, %2\n\tsxtb16 %1, %2, ror #8" : "=&r"(ua), "=r"(va) : "r"(wa));
+        __asm__("sxtb16 %0, %2\n\tsxtb16 %1, %2, ror #8" : "=&r"(ub), "=r"(vb) : "r"(wb));
+        __asm__("smlad %0, %1, %2, %0" : "+r"(s0) : "r"(ua), "r"(ub));
+        __asm__("smlad %0, %1, %2, %0" : "+r"(s1) : "r"(va), "r"(vb));
+    }
+    return s0 + s1;
 #else
     int32_t s = 0;
     for (int i = 0; i < 32; i++) s += (int32_t)a[i] * b[i];
     return s;
 #endif
 }
+
+/* ARM11 has no hardware prefetcher: ask for the weights 64 bytes ahead (E48). */
+#if defined(__ARM_FEATURE_SIMD32) && !defined(__ARM_NEON)
+#define PREFETCH_W(p) __builtin_prefetch((const char *)(p) + 64)
+#else
+#define PREFETCH_W(p) ((void)0)
+#endif
 
 /* y[r] = sum over blocks of dw * dx * (int32 dot of 32 int8 pairs), rows [r0, r1). */
 static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t *xq, const float *xd) {
@@ -260,11 +294,12 @@ static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t 
         float acc = 0;
         for (int b = 0; b < nb; b++) {
             const uint8_t *blk = row + b * 34;
+            PREFETCH_W(blk);
             uint16_t hs;
             memcpy(&hs, blk, 2);
             const int8_t *q = (const int8_t *)(blk + 2), *xb = xq + b * 32;
             int32_t s = dot32_i8(q, xb);
-            acc += H2F[hs] * xd[b] * (float)s;
+            acc += h2f(hs) * xd[b] * (float)s;
         }
         y[r - r0] = acc;
     }
@@ -282,10 +317,11 @@ static void matmul_n(float *Y, const qmat_t *W, const int8_t *xq, const float *x
         float acc[KMAX] = {0};
         for (int b = 0; b < nb; b++) {
             const uint8_t *blk = row + b * 34;
+            PREFETCH_W(blk);
             uint16_t hs;
             memcpy(&hs, blk, 2);
             const int8_t *q = (const int8_t *)(blk + 2);
-            float dw = H2F[hs];
+            float dw = h2f(hs);
             for (int t = 0; t < n; t++) {
                 const int8_t *xb = xq + (size_t)t * W->cols + b * 32;
                 int32_t s = dot32_i8(q, xb);
@@ -327,10 +363,24 @@ typedef struct { MODEL_FIELDS(DECL_F) } model_t;
 static void model_save(model_t *m) { MODEL_FIELDS(SAVE_F) }
 static void model_use(const model_t *m) { MODEL_FIELDS(LOAD_F) }
 
+/* The inverse frequencies depend only on the base (one local, one global): compute
+ * each table once, with the same expression, so the values are bit-identical. */
+static const float *rope_inv(float base) {
+    static float bases[2], tab[2][256];
+    static int n;
+    for (int k = 0; k < n; k++)
+        if (bases[k] == base) return tab[k];
+    if (n == 2 || HD / 2 > 256) { fprintf(stderr, "error: rope table\n"); exit(1); }
+    bases[n] = base;
+    for (int i = 0; i < HD / 2; i++) tab[n][i] = 1.0f / powf(base, (float)(2 * i) / (float)HD);
+    return tab[n++];
+}
+
 static void rope(float *v, int pos, float base) {
     int h = HD / 2;
+    const float *invt = rope_inv(base);
     for (int i = 0; i < h; i++) {
-        float inv = 1.0f / powf(base, (float)(2 * i) / (float)HD);
+        float inv = invt[i];
         float s, c;
         sincos_poly((float)pos * inv, &s, &c);
         float a = v[i], b = v[i + h];

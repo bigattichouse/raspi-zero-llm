@@ -12,11 +12,23 @@ A small portable C99 engine (decode, greedy) built from the measured results of 
 ```sh
 # on the Pi (Raspberry Pi OS 64-bit): sudo apt install build-essential
 gcc -O3 -mcpu=native -fopenmp -o q3pi q3pi.c -lm
+# Pi Zero / Pi 1 (ARMv6): gcc -O3 -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -o q3pi q3pi.c -lm
 ./q3pi gemma-3-270m-q8.q3pi --prompts prompts.ids --n 64               # full LM head
 ./q3pi gemma-3-270m-q8.q3pi --prompts prompts.ids --n 64 --cull 0.3    # best 30 % of the vocabulary
 ```
 
 Decode the output ids with `tools/decode.py` on a machine with the tokenizer.
+
+## Raspberry Pi Zero (v1.1) SD card
+
+The test board is a Zero W (revision 9000c1), but it runs as a USB Ethernet gadget, with no Wi-Fi setup needed: one cable from its inner USB port (data) to the host. The image is Raspberry Pi OS Lite 32-bit (Trixie, 2026-12-25, armhf). On its boot partition:
+
+- `config.txt`: `dtoverlay=dwc2` and `gpu_mem=16` (the most RAM for the CPU).
+- `cmdline.txt`: `modules-load=dwc2,g_ether` with fixed MACs (`g_ether.host_addr=02:00:00:00:00:01`, `dev_addr=02:00:00:00:00:02`), so the host interface name stays the same from boot to boot.
+- `user-data` (cloud-init): hostname `q3pi`, user `pi` with an SSH key, password login over SSH off.
+- `network-config`: `usb0` with DHCP, a static 192.168.7.2/24, and link-local addresses.
+
+Write it with `sudo pi/flash_sd.sh IMAGE.img /dev/sdX`. The script writes only to an unmounted USB disk, asks for the device name, and reads back what it wrote. On the host, give the gadget interface 192.168.7.1/24, or share a connection with it in NetworkManager. Then run `ssh pi@192.168.7.2` (or `pi@q3pi.local`).
 
 ## Measured
 
@@ -25,7 +37,8 @@ Decode the output ids with `tools/decode.py` on a machine with the tokenizer.
 | i7-10700 (x86, AVX2 auto-vectorized), Gemma 3 270M (290 MB) | 1 | 35.2 tok/s | full LM head |
 | i7-10700, Qwen3-0.6B (639 MB) | 1 | 15.2 tok/s | full LM head |
 | i7-10700, Qwen3-1.7B (1,838 MB) | 1 | 5.7 tok/s | full LM head |
-| Raspberry Pi Zero v1.1 (ARMv6, 1 core, 512 MB), Gemma 3 270M | 1 | pending | prediction: 0.5–2 tok/s; about 1.5x with --cull 0.3 |
+| Raspberry Pi Zero W (ARMv6 1 GHz, 1 core, 512 MB, revision 9000c1), Gemma 3 270M, `q3pi-armv6` (zig static, plain C dot) | 1 | **0.25 tok/s** (4,008 ms/token; prompt 0.3 tok/s) | measured 2026-12-28, 5 prompts × 32 tokens, 43–45 °C, not throttled. Prediction 0.5–2 tok/s **failed** (2x to 8x too optimistic): about 15 cycles per weight. Tokens: 3 of 5 prompts identical to the x86 build, the others diverge at tokens 5 and 17 (float rounding) |
+| Raspberry Pi Zero W, Gemma 3 270M, `q3pi.c` with the ARMv6 SMLAD dot, PLD and table-free fp16 scales (gcc 14 native, E48) | 1 | **0.49 tok/s** (2,027 ms/token) | 1.98x the plain build, tokens identical; 0.38 tok/s with the dot alone, the rest from computing fp16 scales without the 256 KB table ([E48](../experiments/e48/README.md)) |
 | Raspberry Pi 3 Model B (4x A53, 1 GB), Gemma 3 270M | 4 | pending | prediction: 2–4 tok/s; 3–6 tok/s with --cull 0.3 |
 | Raspberry Pi 400 (4x A72, 4 GB), Qwen3-1.7B | 4 | pending | prediction: 1.5–2.5 tok/s |
 

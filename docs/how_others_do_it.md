@@ -2,7 +2,7 @@
 
 Other people have already solved parts of the "potato" problem, often on hardware far weaker than a Raspberry Pi. This page credits each one, says what problem it solves and how, and records what this project took from it, plans to test, or found does not transfer. Game-engine techniques have their own page ([engine_tricks.md](engine_tricks.md)); sources for every method this project implements are in [references.md](references.md).
 
-As of 2026-12-27. "Status" refers to this project: **used** (in the potato stack or the engines), **tested** (measured here, with the result), **planned** (an experiment in [next_experiments.md](next_experiments.md)).
+As of 2026-12-28. "Status" refers to this project: **used** (in the potato stack or the engines), **tested** (measured here, with the result), **planned** (an experiment in [next_experiments.md](next_experiments.md)).
 
 ## Microcontrollers: voice on an ESP32-S3
 
@@ -29,6 +29,28 @@ As of 2026-12-27. "Status" refers to this project: **used** (in the potato stack
 | Small, swappable models | 8-bit ("Q8") models in a separate flash partition, memory-mapped, replaceable by language or OTA | the same layout as q3pi's memory-mapped .q3pi file | used (independently) |
 | Small, fast networks | WakeNet 9 uses dilated convolutions; WakeNet 9s uses depthwise-separable convolutions | needs training a new architecture; out of scope for pretrained LLMs | does not transfer |
 
+## Microcontrollers: 3D on an ESP32-S3
+
+### Pip3D: a full 3D engine on two 240 MHz cores with no GPU
+
+[Pip3D](https://github.com/pisppus/Pip3D) by Pisppus (MIT; checked out at `../Pip3D`, commit c5fba16, 2026-12-28) renders textured, lit 3D scenes on an ESP32-S3 at 240 MHz with no PSRAM, at 480 × 320. Its README reports about 400,000 flat-shaded triangles per second (13,000 per frame at 30 FPS), 240,000 Gouraud, 165,000 Phong, and 280,000 textured with 128 × 128 textures. It has baked lighting from a desktop path tracer, deferred lights, shadows, water, particles, MLAA, physics and sound. The core is about 20,000 lines of C++ and 25 files of hand-written Xtensa PIE assembly (`Pip3D/Rendering/Simd/`).
+
+The problem it solves is ours in a different form: a large job (a frame) on a CPU with too little fast memory to hold the whole result. Its answers:
+
+| What it does | How (from its source and docs) | What this project takes | Status |
+| --- | --- | --- | --- |
+| A full frame without a full framebuffer | **Band rendering**: the frame is cut into horizontal bands. Each band has its own Z-buffer and runs every stage (sky, meshes, shadows, lights, effects, UI) before it goes to the panel. Only a band lives in internal SRAM (`Rendering/Band.cpp`, `Buffers/FrameBuffer.hpp`) | the same idea as tiling a matrix-vector product so its working set stays in L1/L2. q3pi already streams each weight row once, and the activation vector (1 to 2 KB of int8) fits in the Pi Zero's 16 KB L1. It changes nothing for us until a model is larger than RAM (next row) | noted |
+| Draw while the previous band is sent | **Double buffering**: two band slots. The display DMA sends one while the CPU draws the other, with a semaphore per slot (`flushDone_`) | **prefetch the next layer's weights while the current layer computes.** On the Pi Zero (512 MB) Qwen3-0.6B (639 MB) does not fit, so every token reads part of the model from the SD card. A readahead thread or `madvise(WILLNEED)` one layer ahead overlaps the SD card's DMA with compute (E47a) | planned |
+| Skip what cannot be seen | Frustum, back-face and occlusion culling, and portals between rooms (`Camera/Culling.hpp`) | the same principle as LM-head culling (`--cull`) and attention culling | used (independently) |
+| Compute in advance what does not change | Baked lighting from a Vulkan path tracer, light probes for moving objects, prebuilt LODs | the same as this project's tables (rsqrt seeds, exp registers, the lookup dot of E46) | used (independently) |
+| Cheap angles | **Binary angles**: an angle is a `uint16_t`, so wrap-around mod 2π costs nothing; sin/cos is a 256-entry table plus linear interpolation (`Math/FastMath.hpp`) | RoPE phase as a fixed-point binary angle (`pos × freq` in uint32), so there is no range reduction and no `powf`. q3pi's `rope()` calls `powf` for every element on every token, which is cheap on x86 and expensive on the ARMv6 VFP (E47b) | planned (tiny test) |
+| Fast reciprocal | `recip0.s` (a hardware seed) plus one Newton step | the same as q3pi's table-seed rcp | used (independently) |
+| Quantise with no visible bias | 4 × 4 ordered dithering (a Bayer matrix) before rounding to RGB565 (`Math/Dither.hpp`) | the same aim as E28 (error diffusion for 4-bit weights). Ordered dithering is the deterministic, position-only variant and needs no extra state | noted (E28 covers it) |
+| Use both cores | Each band is split between the two cores, and the split point adapts to the load. Physics runs on one core while the other renders. The second core turns off in light scenes | the Pi Zero has one core. On the Pi 3 and 400, q3pi's OpenMP split is by rows, so this is already the case | does not transfer to the Zero |
+| SIMD on a microcontroller | ESP32-S3 PIE: 128-bit loads (`ee.vld.128.ip`), 16-bit multiplies (`ee.vmul.s16`), multiply-accumulate into wide accumulators (`ee.vmulas.s16.qacc`, `ee.vmulas.s8.accx`), with the load fused into the MAC (`...ld.ip`, `...ldbc.incp`) | a worked, readable example of the int8 MAC pipeline that an ESP32-S3 q8_0 dot product needs: `ee.vmulas.s8.accx` is 16 int8 MACs into a 40-bit accumulator. If the project adds an ESP32-S3 target, its inner loop starts from this pattern (E47c) | planned (needs a board) |
+
+**Do framebuffer techniques help?** Two help. The others are things we already do under another name. Bands with double buffering are a streaming pattern, so they pay off only where data does not fit in fast memory. For us that is a model larger than RAM (the Pi Zero with Qwen3-0.6B or 1.7B) or a microcontroller with weights in flash. Binary angles are a small, exact saving in RoPE. Culling, baking and table-seeded reciprocals are in the stack already.
+
 ## Neural voice from a small language model
 
 ### Soprano: text-to-speech from an 80M Qwen3 model
@@ -48,6 +70,14 @@ As of 2026-12-27. "Status" refers to this project: **used** (in the potato stack
 | LUT-GEMM, Park et al. ([arXiv 2206.09557](https://arxiv.org/abs/2206.09557)) | quantized matrix multiplication without multiplies | lookup tables of partial sums per activation group | the same family as E26 and E27 (distributed arithmetic) | tested (E26); E27 planned |
 | TEAL, Liu, Ponnusamy, Cai et al. ([arXiv 2408.14690](https://arxiv.org/abs/2408.14690)) | faster decode by reading fewer weights | training-free activation sparsity: skip weight columns for small activations | E25 | tested: 25 % costs as much as Q8_0 weights (KL 2.5e-3 to 7.6e-3); not in the stack |
 | Prompt lookup decoding, Saxena ([repository](https://github.com/apoorvumang/prompt-lookup-decoding)) | draft tokens with no draft model | copy n-grams from the context | E19 | tested: helps little on prose |
+
+### CMSIS-NN: int8 kernels for Cortex-M without a vector unit
+
+[CMSIS-NN](https://github.com/ARM-software/CMSIS-NN) by Arm (Apache-2.0) runs int8 networks on Cortex-M4/M7 cores, which have only the 32-bit "DSP" SIMD instructions of ARMv6/ARMv7E-M. Its inner loops read four int8 values as one word, widen them with `SXTB16` (bytes 0 and 2, then 1 and 3 with a rotate) and multiply-accumulate two int16 pairs at once with `SMLAD`.
+
+| What it does | How | What this project takes | Status |
+| --- | --- | --- | --- |
+| int8 dot products with no NEON | `SXTB16` + `SMLAD`, 4 MACs in about 6 instructions | the ARMv6 path of q3pi's `dot32_i8` (Pi Zero, Pi 1), with two accumulators and `PLD` added: 2.0x the plain loop, 1.53x the whole engine, exact (E48) | used |
 
 ## Compression of the weights
 
@@ -77,5 +107,6 @@ As of 2026-12-27. "Status" refers to this project: **used** (in the potato stack
 ## What the list shows so far
 
 - **The systems that work on microcontrollers narrow the task first** (a closed command set, a gate before the expensive model, push-to-talk), and only then shrink the model. Every LLM technique tested here shrinks the model; none yet narrows the task. E45 tests that side.
+- **A renderer with no GPU has the same constraint as a potato LLM**: too little fast memory for the job. Pip3D answers it by streaming (bands, double-buffered DMA) and by not computing (culling, baking). The streaming half is new to this project and matters only when the model is larger than RAM (E47a).
 - **The arithmetic tricks that win are lookups**, from 1690 quarter squares to T-MAC; this project's measurements agree (E11, E26).
 - **Low precision works best where it was trained in**, not rounded afterwards (mixtape, QLoRA's own fine-tuning setup); this project's 4-bit results by rounding are the evidence for the other side.

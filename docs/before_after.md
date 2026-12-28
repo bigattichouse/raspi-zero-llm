@@ -23,8 +23,8 @@ With the potato stack, a 4 GB machine runs Qwen3-1.7B instead of Qwen3-0.6B (+10
 
 | Machine | Start | Before | Before: ARC / HS | After | After: ARC / HS | Est. tok/s before → after |
 | --- | --- | --- | --- | --- | --- | --- |
-| Pi Zero (512 MB) | fp16 | nothing fits | — | Gemma 3 270M, Q8 (337 MB) | 53.4 / 37.6 | — → 0.5–1 |
-| Pi Zero | Q8 | Gemma 3 270M, Q8 | 53.8 / 37.4 | same model | 53.4 / 37.6 | 0.5–1 → 0.5–1 |
+| Pi Zero (512 MB) | fp16 | nothing fits | — | Gemma 3 270M, Q8 (337 MB) | 53.4 / 37.6 | — → **0.49 measured** |
+| Pi Zero | Q8 | Gemma 3 270M, Q8 | 53.8 / 37.4 | same model | 53.4 / 37.6 | **0.49 measured** (same engine) |
 | Pi Zero | NF4 | Gemma 3 270M, NF4 (207 MB) | 45.6 / 34.4 | same | 45.6 / 34.4 | ~0.5–1 (compute-bound) |
 | Pi 3 Model B (1 GB) | fp16 | Gemma 3 270M, fp16 (631 MB) | 53.4 / 38.0 | Gemma 3 270M, Q8 (337 MB) | 53.4 / 37.6 | 2.4–4.8 → 4.6–9.1 |
 | Pi 3 Model B | Q8 | Gemma 3 270M, Q8 | 53.8 / 37.4 | same model | 53.4 / 37.6 | 4.6–9.1 → 4.6–9.1 |
@@ -57,4 +57,4 @@ How to read it: a "G" is a billion CPU cycles for one word piece (token). At 16 
 
 **A new candidate for the Pi 400:** MiniCPM5-2B at Q8 (2,684 MB) fits in 4 GB and keeps its quality under the potato stack ([E41](../experiments/e41/README.md)). It needs about 1.3x the work of Qwen3-1.7B per token. Its task accuracy is not yet measured, so it is not in the table above.
 
-**The Pi Zero:** Gemma 3 270M (Q8 with the stack) is the model that fits its 512 MB. Its speed (0.5 to 1 token per second) is an estimate; it has not been run on a board.
+**The Pi Zero:** Gemma 3 270M (Q8 with the stack) is the model that fits its 512 MB. **Measured on a Pi Zero W (2026-12-28, E48): 0.49 tokens per second** with the full LM head and short contexts (5 prompts × 32 tokens). The first build ran at 0.25; an ARMv6 SIMD dot product, software prefetch and table-free fp16 scales doubled it with identical output. The other rows are still estimates.
