@@ -46,7 +46,7 @@ E24d (follow-up to E24c): weights restricted to ±2^a ± 2^b, one byte each. **R
 
 | ID | Result | Verdict |
 | --- | --- | --- |
-| E48 ARMv6 dot on the Pi Zero (first real board) | Baseline 0.25 tok/s (prediction 0.5–2 failed). SXTB16/SMLAD with two accumulators plus PLD prefetch: 2.0x the plain kernel, 0.38 tok/s whole (1.53x); fp16 scales by bit operations instead of a 256 KB table: 0.49 tok/s (1.98x). Tokens identical throughout. The matrix kernel is 97.5 % of a token; the ARM11 has no hardware prefetcher | in q3pi for ARMv6 ([details](../experiments/e48/README.md)) |
+| E48 ARMv6 dot on the Pi Zero (first real board) | Baseline 0.25 tok/s (prediction 0.5–2 failed). SXTB16/SMLAD with two accumulators plus PLD prefetch: 2.0x the plain kernel, 0.38 tok/s whole (1.53x); fp16 scales by bit operations instead of a 256 KB table: 0.49 tok/s; two rows per pass: 0.65 tok/s (2.61x). Tokens identical throughout. RunFast: 2 %, not kept. Lossy, last: `--cull 0.6` 0.81 tok/s with no answer changed in 45 prompts (recommended); `--cull 0.3` 1.03 tok/s, 33 of 40 identical. The matrix kernel is 97.5 % of a token; the ARM11 has no hardware prefetcher | in q3pi for ARMv6 ([details](../experiments/e48/README.md)) |
 | E25 FFN activation skipping | 25 % of the down-projection input (smallest magnitudes) costs KL 2.5e-3 to 7.6e-3 on the three models, as much as Q8_0 weights, for 8 % fewer FFN bytes; gate/up skipping is 4x to 13x worse. Prediction (≤ 1e-4) failed: TEAL's "small loss" is a perplexity statement | not in the stack ([details](../experiments/e25/README.md)) |
 | E41 MiniCPM5-2B | R1 passes. Against Qwen3-1.7B per level: KL ratio 0.90 (math, formats, multiply; depth prediction 1.5x failed), int8 activations 0.47, int8/int4 KV 0.04 (prediction 2x to 5x worse failed: Qwen3's q/k-normed KV is the fragile one), attention culling 2.3 | stack holds; int8 KV for all positions affordable ([details](../experiments/e41/README.md)) |
 | E46a exact 8-bit lookup kernel | 25.4 cycles per weight + 2,597 per input table on both AVRs, bit-identical to the C multiply; 2x fewer cycles than quarter squares on the ATtiny85 for the same output | in the potato stack for multiplier-less CPUs ([details](../experiments/e46/README.md)) |
@@ -191,6 +191,17 @@ Source: [Pip3D](https://github.com/pisppus/Pip3D), a 3D engine for the ESP32-S3 
 | E47a | Weights larger than RAM: Qwen3-0.6B (639 MB) on the Pi Zero (512 MB). Measure ms/token with the plain mmap first. Then add `madvise(MADV_WILLNEED)` for layer L+1 at the start of layer L (or a readahead thread), so the SD card's DMA overlaps compute, as Pip3D sends one band while it draws the next | the plain mmap is I/O-bound (tens of seconds per token). Readahead gives up to 2x, limited by the SD card's read speed (about 20 to 40 MB/s) |
 | E47b | RoPE with binary angles: the phase is `pos × freq` in uint32 fixed point (wrap-around mod 2π is free), the inverse frequencies are precomputed once, and sin/cos comes from a 256-entry table with interpolation or the current polynomial. Tiny test: cycles of `rope()` per token on the Pi Zero, before and after, and KL against the current engine | the `powf` calls are under 1 % of a token on the Pi Zero (about 11,500 per Gemma token). KL change under 1e-5 |
 | E47c | ESP32-S3 q8_0 dot product with PIE (`ee.vmulas.s8.accx`, with fused loads as in Pip3D's `Rendering/Simd`). Needs a board | 1 to 2 cycles per weight from SRAM. From flash or PSRAM, memory bandwidth sets the speed |
+
+## A larger model on the Pi Zero (E49)
+
+The Zero's limit is memory: about 380 MB free, so Gemma 3 270M (290 MB at Q8) is the largest model that fits; Qwen3-0.6B is 639 MB at Q8. Sources to reuse: `../Adaptive-Quantization` (per-tensor SNR survey and planner) and `../Codebook-Quantization` (codebooks, Huffman-coded indices, streaming decode). Lossy, so it comes after the exact speed work (exact changes first, lossy ones last).
+
+| ID | Test | Prediction |
+| --- | --- | --- |
+| E49a | Qwen3-0.6B at about 5 bits per weight on the Zero: a per-tensor 4/8-bit plan from `../Adaptive-Quantization`'s survey (every tensor measured at every level, P5-weighted SNR; the cheapest levels under a 380 MB budget; E43b showed weight statistics alone cannot pick them), against a k-means codebook (E26), against Codebook-Quantization's lossy codebooks. KL, task accuracy, and ms/token on the board (codebook decode costs cycles on a compute-bound CPU) | fits in about 380 MB; quality between NF4 and Q8; slower per weight than Q8 |
+| E49b | Qwen3-0.6B at Q8 streamed: the part that does not fit read from the SD card each token, with readahead (E47a) | exact, but SD-bound: several seconds per token |
+
+Note for E30: Codebook-Quantization's `GGUF_LOSSLESS.md` measured Q8_0 codes at 7.63 bits of entropy, about 4 % lossless headroom (Huffman). That predicts E30's 10 % to 20 % fails; it is not enough to fit a larger model.
 
 ## Order of work
 

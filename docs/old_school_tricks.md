@@ -1,0 +1,62 @@
+# Old-school tricks in this project: a running tally
+
+A running list, for an article, of the old techniques this project uses or has tested to run language models on weak hardware. One row per trick: where it comes from, what it does here, its status and the measured effect. Updated as experiments finish.
+
+Status: **on** (in the current Raspberry Pi Zero build of `q3pi`), **off** (available, not used by default), **set aside** (tested; wins only on other hardware or not at all).
+
+Last update: 2026-12-28 (E48 complete on the Pi Zero).
+
+## Number formats and memory
+
+| Trick | Origin | What it does here | Status | Measured effect |
+| --- | --- | --- | --- | --- |
+| Block floating point | 1970s DSPs; NICAM digital audio (1980s) | Q8_0: 32 int8 weights share one fp16 scale. The activations get the same treatment, so the inner loop is integer only | on | Model 3.8x smaller than fp32 (Gemma 3 270M: 290 MB); KL 2.7e-3, no measurable task accuracy change |
+| Memory-mapped files | 1980s Unix (`mmap`) | The model file is used in place; the OS pages weights in as they are touched | on | Load time 0.00–0.02 s on the Pi Zero |
+
+## Cheap math
+
+| Trick | Origin | What it does here | Status | Measured effect |
+| --- | --- | --- | --- | --- |
+| Table seed + Newton step | Quake III fast inverse square root (1999) | `1/sqrt(x)` and `1/x` from a small table seed and one Newton–Raphson step | on | At the noise floor on all three models |
+| Exponent-bit exp | Schraudolph (1999) | exp built in the float's exponent bits, refined by a short polynomial | on | At the noise floor |
+| Minimax polynomial fit | Lawson's algorithm (1961) | Fits the short polynomials used for 2^f | on | Coefficients in `tools/fit_coeffs.py` |
+| Lookup table + linear interpolation | sine tables in 1980s demos and games | GELU and SiLU | on | At the noise floor once the interpolation is unbiased |
+| Taylor series | 18th century | sin/cos for rotary position encoding | on | — |
+| Hoisting loop invariants | compiler technique, 1970s; `../Compiled-Model` builds its RoPE table once per token | RoPE frequencies computed once per base instead of on every call (no `powf` per token) | on | Bit-identical; no measurable speed change on the Pi Zero (under 1 %, as predicted) |
+
+## CPU tricks (Pi Zero, ARM1176 at 1 GHz)
+
+| Trick | Origin | What it does here | Status | Measured effect |
+| --- | --- | --- | --- | --- |
+| Two multiplies in one instruction (SIMD within a register) | dual-MAC DSPs (1980s, e.g. TMS320); ARMv6 `SXTB16` + `SMLAD` as used by Arm's CMSIS-NN | int8 dot product: 2 multiply-adds per instruction with no NEON | on | With the next two rows: kernel 2.0x, whole token 1.53x, tokens identical |
+| Multiple accumulators | pipelining on Cray-era vector machines | Two independent sums so each multiply-add does not wait for the previous one | on | 9.8 → 8.8 ns per weight |
+| Software prefetch | 1990s (`PLD`, `prefetch` instructions) | Requests weights 64 bytes ahead; the ARM11 has no hardware prefetcher | on | 8.8 → 5.9 ns per weight in the kernel |
+| Bit-twiddling instead of a table | classic float hacks | fp16 → fp32 from shifts and an add; the 256 KB table thrashed the 16 KB cache | on | Whole token 1.29x (0.38 → 0.49 tok/s), tokens identical |
+| Unroll-and-jam (register blocking) | 1970s compilers; BLAS; blocked GEMV in `../Compiled-Model` (8 rows per pass, 7.8x int8 on the i7) | Two weight rows per pass, so each activation load serves both | on | Whole token 1.32x (2,027 → 1,537 ms, 0.49 → 0.65 tok/s), tokens identical |
+| VFP RunFast (flush-to-zero) | ARM11 VFP mode (early 2000s) | Denormals become zero instead of trapping to slow kernel code | off (opt-in `-DQ3_RUNFAST`) | 2 % (1,537 → 1,506 ms), tokens identical; within noise, so not the default |
+
+## Visibility and level of detail (from game engines)
+
+| Trick | Origin | What it does here | Status | Measured effect |
+| --- | --- | --- | --- | --- |
+| Visibility culling | Quake (1996) potentially visible sets | LM head scores only the vocabulary clusters that can win (`--cull`) | off by default (lossy; applied last) | Pi Zero: 1.25x at 60 % (0.65 → 0.81 tok/s) with no answer changed in 45 prompts; 1.58x at 30 % (1.03 tok/s), 33 of 40 answers identical |
+| Zero overdraw | Quake span buffer | Skip attention terms below e^-12 of the maximum | tested | 22–36 % of attention exp work skipped at KL about 1e-6 |
+| Level of detail | 1970s flight simulators; mipmapping (1983) | int8 keys and values for context older than 128 tokens | tested | KL 2e-4 to 6e-4 |
+| Temporal reuse / draft and verify | DLSS, temporal upscaling | A small model drafts, the large one checks | tested | Estimated 1.5x on bandwidth-bound boards; the Pi Zero is compute-bound |
+
+## Tested and set aside
+
+| Trick | Origin | What it does here | Status | Measured effect |
+| --- | --- | --- | --- | --- |
+| Quarter-square multiplication | Ludolff (1690); 8-bit computers | int8 multiply from two table reads, for CPUs without a multiplier | set aside (AVR only) | 2.8x the software multiply on an ATtiny85 |
+| Per-input product tables | table lookup, 1950s–80s | Exact 8-bit product table per input value | set aside (AVR only) | 25.4 cycles per weight on an ATtiny85, 2x quarter squares |
+| CORDIC | Volder (1959) | exp with shifts and adds only | set aside | Accurate, but exp is under 1 % of a token |
+| Compiled sprites → compiled weights | 1980s PC and Amiga games; `../Compiled-Model` | Each weight a constant in generated code | set aside | 28.5 cycles per weight on an ATtiny85, but 55 bytes of code per weight. On the i7 (Compiled-Model) literal-weight code was 1.8x slower than a loop. On the Pi Zero, Gemma's 268 M weights as code would exceed its 512 MB |
+| Lookup-table GEMV ("rom math") | `../Compiled-Model/rom-math`; T-MAC, LUT-GEMM | Precomputed partial sums replace multiplies | set aside | 2.6x to 43x slower on the i7, 2.6x to 102x on the MI50; wins only without a multiplier (E46) |
+
+## From other people's projects
+
+| Trick | Origin | What it does here | Status | Measured effect |
+| --- | --- | --- | --- | --- |
+| Band rendering with double buffering | Pip3D (ESP32-S3 3D engine); tiled renderers | Overlap reading the next weights with computing the current ones (E47a) | planned | — |
+| Binary angles | Pip3D; 1980s games (BAMs) | Angles as integers that wrap for free; RoPE without range reduction (E47b) | planned | — |

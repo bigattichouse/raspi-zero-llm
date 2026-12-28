@@ -56,7 +56,33 @@ Two accumulators, then prefetch (2,048 rows):
 
 **The scale table was the cost in the real model**, though not in the microbenchmark: the 256 KB table fits neither the 16 KB L1 nor (for the ARM) the L2, and real scales spread over many exponents and mantissas, so lookups miss. (A count of distinct scales was not reliable: the file slice used was not aligned to blocks. The measured 1.29x is the evidence.) The bit conversion is exact for normal numbers and is checked against the table for all 65,536 values at start-up. The earlier "not the cost" result came from a test with only 1,024 distinct scales: a microbenchmark has to use the real data distribution.
 
-The engine is now at about 7.6 ns per weight (2,027 ms / 268 M), against 5.9 in the microbenchmark.
+The engine was then at about 7.6 ns per weight (2,027 ms / 268 M), against 5.9 in the microbenchmark.
+
+### Further steps (same 5 prompts × 32 tokens)
+
+| Step | Decode | vs baseline | Tokens |
+| --- | --- | --- | --- |
+| + two rows per pass in the decode loop (`dot32x2_i8`: one activation load and unpack for two weight rows; blocked GEMV from `../Compiled-Model`) | **0.65 tok/s, 1,537 ms/token** (1.32x on the step) | **2.61x** | identical |
+| + VFP RunFast (flush-to-zero, default NaN; `-DQ3_RUNFAST`) | 0.66 tok/s, 1,506 ms/token (2 %) | 2.66x | identical |
+
+RunFast's 2 % is within what one run can show (run-to-run spread not measured); it stays an opt-in flag. The model rarely produces denormals, so the VFP11 rarely traps.
+
+The engine is now at about 5.7 ns per weight (1,537 ms / 268 M), the microbenchmark's single-row figure.
+
+### Culling last (lossy)
+
+On the best exact build (two rows, no RunFast), compared with the exact Pi output:
+
+| `--cull` | Decode | vs exact best | vs baseline | Same answer, Pi (of 5) | Same answer, x86 (of 40 new prompts) |
+| --- | --- | --- | --- | --- | --- |
+| off | 0.65 tok/s, 1,537 ms | 1.00x | 2.61x | 5 | 40 |
+| **0.6** | **0.81 tok/s, 1,234 ms** | **1.25x** | **3.25x** | **5** | **40** |
+| 0.5 | 0.86 tok/s, 1,166 ms | 1.32x | 3.44x | 4 (prompt 2 diverges at token 8) | 39 |
+| 0.4 | 0.95 tok/s, 1,057 ms | 1.45x | 3.79x | 3 (tokens 8 and 30) | 38 |
+| 0.3 | 1.03 tok/s, 973 ms | 1.58x | 4.12x | 3 (tokens 8 and 30) | 33; top-1 99.78 %, reverse KL 9.3e-3 ([vocab_culling.md](../../docs/vocab_culling.md)) |
+| 0.2 | 1.13 tok/s, 883 ms | 1.74x | 4.54x | 1 (tokens 1, 7, 12, 30) | 27; top-1 99.61 %, reverse KL 1.4e-2 |
+
+The 40 x86 prompts (`data/chat40.txt`, `data/chat40.ids`: facts, how-to, code, lists, translation, arithmetic, short poems) use the same chat template as the 5 originals (checked token for token). **Recommended: `--cull 0.6`**: no answer changed in 45 prompts, 1.25x on the Pi. That is evidence, not a guarantee: one prompt in 40 already changes at 0.5. The Pi and x86 agree on which of the 5 original prompts change at 0.2 and 0.3. The LM head is 63 % of the weights, so culling gains more on the Zero (1.58x at 30 %) than the matrix tricks did one by one.
 
 ## Side finding: x86 tokens depend on FMA contraction
 

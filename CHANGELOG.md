@@ -82,10 +82,13 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Architecture `llama` in `q3lm` and `q3pi` (MiniCPM5-2B): no q/k norm, untied LM head; `.q3pi` header flags; data in `data/minicpm5-2b/` (R1 PASS).
 - First real-board run (E48, `experiments/e48/`): Raspberry Pi Zero W, Gemma 3 270M, 0.25 tok/s with the plain build; `armv6_dot.c` kernel benchmark (plain, SXTB16/SMLAD, two accumulators, PLD prefetch).
 - `pi/flash_sd.sh`: writes a prepared Raspberry Pi OS image to a USB-attached SD card (USB-only, unmounted, typed confirmation, full read-back check). `pi/README.md`: Pi Zero USB Ethernet gadget setup (cloud-init, fixed MACs, host in NetworkManager shared mode).
+- `data/chat40.txt`, `data/chat40.ids`: 40 more Gemma chat prompts for answer-change counts (culling sweep, E48).
+- `docs/old_school_tricks.md`: running tally of the old techniques used or tested, with origin, status and measured effect.
+- E49 plan (a larger model on the Pi Zero, with `../Adaptive-Quantization` and `../Codebook-Quantization`); `../Compiled-Model` and `../Codebook-Quantization` credited.
 - `docs/how_others_do_it.md`: Pip3D (3D on an ESP32-S3: band rendering, double buffering, binary angles) and CMSIS-NN (SXTB16/SMLAD) credited; E47 (framebuffer techniques: weight readahead, binary-angle RoPE, ESP32-S3 PIE kernel) in `docs/next_experiments.md`.
 
 ### Changed
-- `q3pi` on ARMv6 (`__ARM_FEATURE_SIMD32` without NEON): SXTB16/SMLAD dot product with two accumulators, PLD 64 bytes ahead in both matrix loops, and fp16 block scales from bit operations (the table only for zero, subnormal, inf and nan). Pi Zero: 0.25 → 0.49 tok/s, tokens identical. Other targets unchanged.
+- `q3pi` on ARMv6 (`__ARM_FEATURE_SIMD32` without NEON): SXTB16/SMLAD dot product with two accumulators, PLD 64 bytes ahead in both matrix loops, fp16 block scales from bit operations (the table only for zero, subnormal, inf and nan), and two weight rows per pass in the decode loop. Pi Zero: 0.25 → 0.65 tok/s, tokens identical; 0.81 tok/s with `--cull 0.6` (no answer changed in 45 prompts). Optional VFP RunFast (`-DQ3_RUNFAST`): 2 %, off by default. Other targets unchanged.
 - `q3pi`: RoPE inverse frequencies computed once per base instead of on every call (bit-identical values; no measurable speed change on the Zero).
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.

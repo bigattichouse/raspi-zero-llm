@@ -26,7 +26,7 @@ Can approximating the math (not only the weights) make LLMs run on small hardwar
 | Accuracy, ARC-Easy / HellaSwag, 3 models | baseline | 0 to −0.6 points, every 95 % interval includes zero |
 | Same answer as the exact model | — | 95 % to 98 % of questions |
 
-On small machines (memory from file sizes; speed estimated except the Pi Zero, measured at 0.49 tokens per second with Gemma 3 270M, E48): a Pi Zero goes from no model to Gemma 3 270M; a Pi 400 goes from Qwen3-0.6B to Qwen3-1.7B (+10 points ARC-Easy, +12 HellaSwag). Details: [before_after.md](before_after.md), [tasks.md](tasks.md).
+On small machines (memory from file sizes; speed estimated except the Pi Zero, measured at 0.65 tokens per second with Gemma 3 270M and identical output, 0.81 with LM-head culling that changed no answer in 45 prompts, E48): a Pi Zero goes from no model to Gemma 3 270M; a Pi 400 goes from Qwen3-0.6B to Qwen3-1.7B (+10 points ARC-Easy, +12 HellaSwag). Details: [before_after.md](before_after.md), [tasks.md](tasks.md).
 
 ## What we learned
 
@@ -111,7 +111,7 @@ Every speed number here is computed or simulated; none is yet measured on a real
 Plan for E24 to E40 (1970s to 2010s techniques, each tested before it is dropped): [next_experiments.md](next_experiments.md).
 
 
-- Real Raspberry Pi measurements for the 3B and 400 (the Zero is measured: 0.25 tok/s at first, 0.49 after the exact E48 kernel changes; `pi/`, [E48](../experiments/e48/README.md)).
+- Real Raspberry Pi measurements for the 3B and 400 (the Zero is measured: 0.25 tok/s at first, 0.65 after the exact E48 kernel changes, 0.81 with light culling; `pi/`, [E48](../experiments/e48/README.md)).
 - Draft-and-verify speed: lossless, but it needs bandwidth-bound hardware to pay off ([speculative.md](speculative.md)).
 - Importance-weighted 4-bit methods for "1.5x the parameters of Q8".
 - A clean GPU rerun, a CUDA run, and the Qwen3.5 hybrid models.

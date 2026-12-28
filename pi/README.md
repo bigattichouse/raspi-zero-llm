@@ -38,7 +38,7 @@ Write it with `sudo pi/flash_sd.sh IMAGE.img /dev/sdX`. The script writes only t
 | i7-10700, Qwen3-0.6B (639 MB) | 1 | 15.2 tok/s | full LM head |
 | i7-10700, Qwen3-1.7B (1,838 MB) | 1 | 5.7 tok/s | full LM head |
 | Raspberry Pi Zero W (ARMv6 1 GHz, 1 core, 512 MB, revision 9000c1), Gemma 3 270M, `q3pi-armv6` (zig static, plain C dot) | 1 | **0.25 tok/s** (4,008 ms/token; prompt 0.3 tok/s) | measured 2026-12-28, 5 prompts × 32 tokens, 43–45 °C, not throttled. Prediction 0.5–2 tok/s **failed** (2x to 8x too optimistic): about 15 cycles per weight. Tokens: 3 of 5 prompts identical to the x86 build, the others diverge at tokens 5 and 17 (float rounding) |
-| Raspberry Pi Zero W, Gemma 3 270M, `q3pi.c` with the ARMv6 SMLAD dot, PLD and table-free fp16 scales (gcc 14 native, E48) | 1 | **0.49 tok/s** (2,027 ms/token) | 1.98x the plain build, tokens identical; 0.38 tok/s with the dot alone, the rest from computing fp16 scales without the 256 KB table ([E48](../experiments/e48/README.md)) |
+| Raspberry Pi Zero W, Gemma 3 270M, `q3pi.c` with the ARMv6 SMLAD dot, PLD, table-free fp16 scales and two rows per pass (gcc 14 native, E48) | 1 | **0.65 tok/s** (1,537 ms/token) | 2.61x the plain build, tokens identical: SMLAD dot + PLD (0.38), table-free fp16 scales (0.49), two rows per pass (0.65). With `--cull 0.6`: **0.81 tok/s**, no answer changed in 45 prompts (recommended); `--cull 0.3`: 1.03 tok/s, 3 of 5 identical ([E48](../experiments/e48/README.md)) |
 | Raspberry Pi 3 Model B (4x A53, 1 GB), Gemma 3 270M | 4 | pending | prediction: 2–4 tok/s; 3–6 tok/s with --cull 0.3 |
 | Raspberry Pi 400 (4x A72, 4 GB), Qwen3-1.7B | 4 | pending | prediction: 1.5–2.5 tok/s |
 

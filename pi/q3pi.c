@@ -285,9 +285,55 @@ static inline int32_t dot32_i8(const int8_t *a, const int8_t *b) {
 #define PREFETCH_W(p) ((void)0)
 #endif
 
+#if defined(__ARM_FEATURE_SIMD32) && !defined(__ARM_NEON)
+/* Two weight rows against one activation block: the activations are loaded and
+ * unpacked once for both rows. Each row's integer is the same as dot32_i8's. */
+static inline void dot32x2_i8(const int8_t *a0, const int8_t *a1, const int8_t *b, int32_t *o0, int32_t *o1) {
+    int32_t p0 = 0, p1 = 0, q0 = 0, q1 = 0;
+    for (int i = 0; i < 32; i += 4) {
+        uint32_t wb, w0, w1, ub, vb, u0, v0, u1, v1;
+        memcpy(&wb, b + i, 4);
+        memcpy(&w0, a0 + i, 4);
+        memcpy(&w1, a1 + i, 4);
+        __asm__("sxtb16 %0, %2\n\tsxtb16 %1, %2, ror #8" : "=&r"(ub), "=r"(vb) : "r"(wb));
+        __asm__("sxtb16 %0, %2\n\tsxtb16 %1, %2, ror #8" : "=&r"(u0), "=r"(v0) : "r"(w0));
+        __asm__("sxtb16 %0, %2\n\tsxtb16 %1, %2, ror #8" : "=&r"(u1), "=r"(v1) : "r"(w1));
+        __asm__("smlad %0, %1, %2, %0" : "+r"(p0) : "r"(u0), "r"(ub));
+        __asm__("smlad %0, %1, %2, %0" : "+r"(p1) : "r"(v0), "r"(vb));
+        __asm__("smlad %0, %1, %2, %0" : "+r"(q0) : "r"(u1), "r"(ub));
+        __asm__("smlad %0, %1, %2, %0" : "+r"(q1) : "r"(v1), "r"(vb));
+    }
+    *o0 = p0 + p1;
+    *o1 = q0 + q1;
+}
+#define MATVEC_TWO_ROWS 1
+#endif
+
 /* y[r] = sum over blocks of dw * dx * (int32 dot of 32 int8 pairs), rows [r0, r1). */
 static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t *xq, const float *xd) {
     int nb = W->cols / 32;
+#ifdef MATVEC_TWO_ROWS
+    /* ARMv6: two rows per pass (E48). Each row's sum is formed in the same order as
+     * below, so the results are identical. */
+    for (; r0 + 1 < r1; r0 += 2) {
+        const uint8_t *row0 = W->p + (size_t)r0 * nb * 34, *row1 = row0 + (size_t)nb * 34;
+        float acc0 = 0, acc1 = 0;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t *blk0 = row0 + b * 34, *blk1 = row1 + b * 34;
+            PREFETCH_W(blk0);
+            PREFETCH_W(blk1);
+            uint16_t h0, h1;
+            memcpy(&h0, blk0, 2);
+            memcpy(&h1, blk1, 2);
+            int32_t s0, s1;
+            dot32x2_i8((const int8_t *)(blk0 + 2), (const int8_t *)(blk1 + 2), xq + b * 32, &s0, &s1);
+            acc0 += h2f(h0) * xd[b] * (float)s0;
+            acc1 += h2f(h1) * xd[b] * (float)s1;
+        }
+        *y++ = acc0;
+        *y++ = acc1;
+    }
+#endif
 #pragma omp parallel for schedule(static) if (r1 - r0 >= 256)
     for (int r = r0; r < r1; r++) {
         const uint8_t *row = W->p + (size_t)r * nb * 34;
@@ -551,6 +597,15 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
     }
     double t0 = now();
+#if defined(Q3_RUNFAST) && defined(__ARM_FP) && !defined(__aarch64__)
+    {   /* VFP RunFast: flush-to-zero and default NaN, so the VFP11 never traps to
+         * the kernel's support code on denormals (E48; kept only if tokens match) */
+        uint32_t f;
+        __asm__ volatile("vmrs %0, fpscr" : "=r"(f));
+        f |= (1u << 24) | (1u << 25);
+        __asm__ volatile("vmsr fpscr, %0" : : "r"(f));
+    }
+#endif
     h2f_init();
     static model_t mt, md;
     if (kdraft < 1) kdraft = 1;
