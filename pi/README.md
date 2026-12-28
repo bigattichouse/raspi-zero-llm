@@ -13,8 +13,9 @@ A small portable C99 engine (decode, greedy) built from the measured results of 
 # on the Pi (Raspberry Pi OS 64-bit): sudo apt install build-essential
 gcc -O3 -mcpu=native -fopenmp -o q3pi q3pi.c -lm
 # Pi Zero / Pi 1 (ARMv6): gcc -O3 -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -o q3pi q3pi.c -lm
-./q3pi gemma-3-270m-q8.q3pi --prompts prompts.ids --n 64               # full LM head
-./q3pi gemma-3-270m-q8.q3pi --prompts prompts.ids --n 64 --cull 0.3    # best 30 % of the vocabulary
+./q3pi gemma-3-270m-q8.q3pi --prompts prompts.ids --n 64               # Gemma default: best 60 % of the vocabulary (no answer changed in 45 prompts)
+./q3pi gemma-3-270m-q8.q3pi --prompts prompts.ids --n 64 --cull 0      # full LM head: exact output
+./q3pi gemma-3-270m-q8.q3pi --prompts prompts.ids --n 64 --cull 0.3    # best 30 %: faster, 7 of 40 answers change
 ```
 
 Decode the output ids with `tools/decode.py` on a machine with the tokenizer.

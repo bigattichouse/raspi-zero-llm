@@ -17,7 +17,8 @@
  * usage: q3pi MODEL.q3pi [--prompts FILE] [--n N] [--cull F] [--ctx N] [--out FILE]
  *             [--draft DRAFT.q3pi --k K]
  *   --prompts: token ids, one prompt per line (default: data/prompts.ids)
- *   --cull F : score only the best clusters up to share F of the vocabulary (0 = all)
+ *   --cull F : score only the best clusters up to share F of the vocabulary
+ *              (default 0.6 for Gemma 3, 0 = all = exact for the others)
  */
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -435,7 +436,10 @@ static void rope(float *v, int pos, float base) {
     }
 }
 
-static float g_cull;   /* share of the vocabulary to score; 0 = all */
+/* share of the vocabulary to score; 0 = all (exact). Default: 0.6 for Gemma 3
+ * (no answer changed in 45 prompts, 1.25x on the Pi Zero, E48), 0 for the other
+ * models (Qwen3-1.7B changes 2 of 5 answers at 0.6). -1 = not set on the command line. */
+static float g_cull = -1;
 
 /* Greedy argmax of the LM head for the normed hidden state already quantized in
  * xq, xd (one position). Returns the vocabulary-sorted index. */
@@ -614,6 +618,8 @@ int main(int argc, char **argv) {
         load(draftp); state_alloc(); model_save(&md);
     }
     load(argv[1]);
+    if (g_cull < 0) g_cull = GEMMA ? 0.6f : 0;
+    if (NCLU == 0) g_cull = 0;   /* no vocabulary clusters in the file: full LM head */
     math_init();
     state_alloc();
     model_save(&mt);

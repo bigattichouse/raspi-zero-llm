@@ -82,7 +82,7 @@ On the best exact build (two rows, no RunFast), compared with the exact Pi outpu
 | 0.3 | 1.03 tok/s, 973 ms | 1.58x | 4.12x | 3 (tokens 8 and 30) | 33; top-1 99.78 %, reverse KL 9.3e-3 ([vocab_culling.md](../../docs/vocab_culling.md)) |
 | 0.2 | 1.13 tok/s, 883 ms | 1.74x | 4.54x | 1 (tokens 1, 7, 12, 30) | 27; top-1 99.61 %, reverse KL 1.4e-2 |
 
-The 40 x86 prompts (`data/chat40.txt`, `data/chat40.ids`: facts, how-to, code, lists, translation, arithmetic, short poems) use the same chat template as the 5 originals (checked token for token). **Recommended: `--cull 0.6`**: no answer changed in 45 prompts, 1.25x on the Pi. That is evidence, not a guarantee: one prompt in 40 already changes at 0.5. The Pi and x86 agree on which of the 5 original prompts change at 0.2 and 0.3. The LM head is 63 % of the weights, so culling gains more on the Zero (1.58x at 30 %) than the matrix tricks did one by one.
+The 40 x86 prompts (`data/chat40.txt`, `data/chat40.ids`: facts, how-to, code, lists, translation, arithmetic, short poems) use the same chat template as the 5 originals (checked token for token). **`--cull 0.6` is now q3pi's default for Gemma 3**: no answer changed in 45 prompts, 1.25x on the Pi. The other models default to the full LM head: at 0.6 Qwen3-0.6B kept 5 of 5 answers but Qwen3-1.7B only 3 of 5. `--cull 0` gives the exact output. That is evidence, not a guarantee: one prompt in 40 already changes at 0.5. The Pi and x86 agree on which of the 5 original prompts change at 0.2 and 0.3. The LM head is 63 % of the weights, so culling gains more on the Zero (1.58x at 30 %) than the matrix tricks did one by one.
 
 ## Side finding: x86 tokens depend on FMA contraction
 

@@ -89,6 +89,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - `q3pi` on ARMv6 (`__ARM_FEATURE_SIMD32` without NEON): SXTB16/SMLAD dot product with two accumulators, PLD 64 bytes ahead in both matrix loops, fp16 block scales from bit operations (the table only for zero, subnormal, inf and nan), and two weight rows per pass in the decode loop. Pi Zero: 0.25 → 0.65 tok/s, tokens identical; 0.81 tok/s with `--cull 0.6` (no answer changed in 45 prompts). Optional VFP RunFast (`-DQ3_RUNFAST`): 2 %, off by default. Other targets unchanged.
+- `q3pi`: LM-head culling defaults to 0.6 for Gemma 3 (no answer changed in 45 prompts) and to the full head for the other models (Qwen3-1.7B changes 2 of 5 answers at 0.6); `--cull 0` is exact. A file without vocabulary clusters always uses the full head.
 - `q3pi`: RoPE inverse frequencies computed once per base instead of on every call (bit-identical values; no measurable speed change on the Zero).
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.
 - The metric `logit_maxabs` is now `lp_maxabs` (log-probability difference). The reference stores log-probabilities only.
