@@ -39,7 +39,7 @@ Last update: 2026-12-28 (E48 complete; E50 GPU test started).
 
 | Trick | Origin | What it does here | Status | Measured effect |
 | --- | --- | --- | --- | --- |
-| General-purpose computing on the GPU | VideoCore IV QPUs (2012); py-videocore / Idein | The Pi Zero's 12-core GPU, idle in a headless board, for the matrix kernel (E50) | testing (branch `e50-qpu`) | fp32 matrix multiply 8.0 GFLOPS against 0.0285 on the ARM11 (280x); the matrix-vector product is bandwidth-bound, measuring next |
+| General-purpose computing on the GPU | VideoCore IV QPUs (2012); py-videocore / Idein | The Pi Zero's 12-core GPU, idle in a headless board, for the matrix kernel (E50) | testing (branch `e50-qpu`) | fp32 matrix multiply 8.0 GFLOPS against 0.0285 on the ARM11 (280x). Streaming read 1.0–1.2 GB/s on 12 QPUs: a ceiling of about 5–6x per token for the int8 kernel |
 
 ## Visibility and level of detail (from game engines)
 
