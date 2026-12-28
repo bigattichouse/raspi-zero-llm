@@ -4,7 +4,7 @@ A running list, for an article, of the old techniques this project uses or has t
 
 Status: **on** (in the current Raspberry Pi Zero build of `q3pi`), **off** (available, not used by default), **set aside** (tested; wins only on other hardware or not at all).
 
-Last update: 2026-12-28 (E48 complete on the Pi Zero).
+Last update: 2026-12-28 (E48 complete; E50 GPU test started).
 
 ## Number formats and memory
 
@@ -34,6 +34,12 @@ Last update: 2026-12-28 (E48 complete on the Pi Zero).
 | Bit-twiddling instead of a table | classic float hacks | fp16 → fp32 from shifts and an add; the 256 KB table thrashed the 16 KB cache | on | Whole token 1.29x (0.38 → 0.49 tok/s), tokens identical |
 | Unroll-and-jam (register blocking) | 1970s compilers; BLAS; blocked GEMV in `../Compiled-Model` (8 rows per pass, 7.8x int8 on the i7) | Two weight rows per pass, so each activation load serves both | on | Decode 1.32x (2,027 → 1,537 ms, 0.49 → 0.65 tok/s), tokens identical; in the prompt path about 4 % (within noise) |
 | VFP RunFast (flush-to-zero) | ARM11 VFP mode (early 2000s) | Denormals become zero instead of trapping to slow kernel code | off (opt-in `-DQ3_RUNFAST`) | 2 % (1,537 → 1,506 ms), tokens identical; within noise, so not the default |
+
+## The GPU nobody uses
+
+| Trick | Origin | What it does here | Status | Measured effect |
+| --- | --- | --- | --- | --- |
+| General-purpose computing on the GPU | VideoCore IV QPUs (2012); py-videocore / Idein | The Pi Zero's 12-core GPU, idle in a headless board, for the matrix kernel (E50) | testing (branch `e50-qpu`) | fp32 matrix multiply 8.0 GFLOPS against 0.0285 on the ARM11 (280x); the matrix-vector product is bandwidth-bound, measuring next |
 
 ## Visibility and level of detail (from game engines)
 

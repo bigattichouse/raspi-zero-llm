@@ -71,6 +71,14 @@ The problem it solves is ours in a different form: a large job (a frame) on a CP
 | TEAL, Liu, Ponnusamy, Cai et al. ([arXiv 2408.14690](https://arxiv.org/abs/2408.14690)) | faster decode by reading fewer weights | training-free activation sparsity: skip weight columns for small activations | E25 | tested: 25 % costs as much as Q8_0 weights (KL 2.5e-3 to 7.6e-3); not in the stack |
 | Prompt lookup decoding, Saxena ([repository](https://github.com/apoorvumang/prompt-lookup-decoding)) | draft tokens with no draft model | copy n-grams from the context | E19 | tested: helps little on prose |
 
+### py-videocore and rpi-vcsm: GPGPU on the Pi Zero's VideoCore IV
+
+[py-videocore](https://github.com/nineties/py-videocore) by Koichi Nakamura (nineties) / Idein (MIT) is a QPU assembler written as a Python DSL plus a mailbox driver; [rpi-vcsm](https://github.com/Idein/rpi-vcsm) by Idein gives GPU-shared memory. Idein used the Pi's QPUs to run neural networks on Pi Zero-class boards.
+
+| What it does | How | What this project takes | Status |
+| --- | --- | --- | --- |
+| General computation on the GPU of a Pi 1/Zero | QPU programs sent through the firmware mailbox, data by VPM DMA and TMU, the KMS driver off | the tools for E50: on this Pi Zero, `sgemm` runs at 8.0 GFLOPS against 0.0285 for numpy on the ARM11 (280x); the QPU float add is not bit-exact, so the plan keeps int8 × int8 on the QPUs and the scaling on the ARM | testing |
+
 ### CMSIS-NN: int8 kernels for Cortex-M without a vector unit
 
 [CMSIS-NN](https://github.com/ARM-software/CMSIS-NN) by Arm (Apache-2.0) runs int8 networks on Cortex-M4/M7 cores, which have only the 32-bit "DSP" SIMD instructions of ARMv6/ARMv7E-M. Its inner loops read four int8 values as one word, widen them with `SXTB16` (bytes 0 and 2, then 1 and 3 with a rotate) and multiply-accumulate two int16 pairs at once with `SMLAD`.
