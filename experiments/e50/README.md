@@ -43,3 +43,23 @@ Two traps, both found because the sums are checked:
 1. QPU read bandwidth: **done**, about 1.0 to 1.2 GB/s; worth going on.
 2. int8 GEMV kernel on the QPUs: weights stored as uint8 (w + 128) so the QPU's 8-bit unpack can read them, corrected exactly by 128 × sum(x); per-block int32 dot products written back; the ARM applies the scales. Check bit for bit against `dot32_i8`.
 3. In q3pi: weights in GPU-visible memory (the model is larger than `gpu_mem`; the QPU can read any SDRAM bus address, so the question is pinning or copying the weights to physically contiguous memory), the ARM and QPUs working in parallel.
+
+## Resume here (state on 2026-12-28)
+
+**Done:** E50a (QPU compute works), E50b (bandwidth 1.0 to 1.2 GB/s). **Next:** E50c, the int8 matrix-vector kernel.
+
+The Pi (Zero W, `pi@192.168.7.2` over the USB gadget; the host's `q3pi-usb` NetworkManager profile is in shared mode):
+
+- **Left in GPU mode**: `vc4-kms-v3d` commented out, `gpu_mem=64`; normal configuration in `/boot/firmware/config.txt.pre-qpu`. Linux has about 298 MB in this mode.
+- Python venv `~/qv` (system NumPy 2.2.4) with py-videocore (`~/py-videocore`, from source) and rpi-vcsm (`~/rpi-vcsm`, from source). Patched in the venv: `~/qv/lib/python3.13/site-packages/videocore/driver.py` line 207 (`np.asarray`). QPU programs run as root: `sudo ~/qv/bin/python script.py`.
+- Scripts in `~/q3`: `qpu_bw.py` (kernel; its own timing is not reliable for repeated runs, see above) and `probe3.py` = `qpu_bw_poll.py` here (times until every sum is correct). `~/q3` also holds the ARM engine builds (`q3pi` = current main with the Gemma cull default) and the earlier run logs.
+- CMA pool: 64 MB total, about 30 MB free after boot.
+
+**For E50c**, in order:
+
+1. A QPU kernel for one weight matrix: each QPU takes a block of rows; per 32-weight block, unpack 4 uint8 per word (regfile A unpack modes 8a to 8d), `mul24` by the activations (int8, also offset or sign-handled), accumulate int32, write one int32 per block. Correct the offset exactly: sum((w + 128) x) = sum(w x) + 128 sum(x).
+2. Check every block integer against `dot32_i8` on the ARM, bit for bit, on random data and on one real Gemma matrix.
+3. Time it with the polling method; compare with 1.0 to 1.2 GB/s.
+4. Only then: the memory layout for the whole model (larger CMA via `cma=` in `cmdline.txt`, weights copied in at start-up) and the integration in q3pi (ARM applies the scales while the QPUs stream the next matrix).
+
+Open questions: whether the cut-down firmware (`gpu_mem=16`, `start_cd.elf`) can still run QPU programs (it would give Linux the most RAM); why repeated `execute` calls return early (leftover interrupts?), which matters once the kernel runs per matrix, 100+ times per token.

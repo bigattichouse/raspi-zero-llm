@@ -31,6 +31,10 @@ The test board is a Zero W (revision 9000c1), but it runs as a USB Ethernet gadg
 
 Write it with `sudo pi/flash_sd.sh IMAGE.img /dev/sdX`. The script writes only to an unmounted USB disk, asks for the device name, and reads back what it wrote. On the host, give the gadget interface 192.168.7.1/24, or share a connection with it in NetworkManager. Then run `ssh pi@192.168.7.2` (or `pi@q3pi.local`).
 
+## GPU mode (E50)
+
+For the QPU experiments the Pi runs without the KMS display driver and with `gpu_mem=64` (backup of the normal configuration: `/boot/firmware/config.txt.pre-qpu`). In GPU mode Linux has about 298 MB instead of 380, which can slow CPU-only runs of Gemma. To go back: `sudo cp /boot/firmware/config.txt.pre-qpu /boot/firmware/config.txt && sudo reboot`. See [experiments/e50](../experiments/e50/README.md).
+
 ## Measured
 
 | Machine | Threads | Decode | Notes |
