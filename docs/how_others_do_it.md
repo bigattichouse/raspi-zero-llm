@@ -51,6 +51,14 @@ The problem it solves is ours in a different form: a large job (a frame) on a CP
 
 **Do framebuffer techniques help?** Two help. The others are things we already do under another name. Bands with double buffering are a streaming pattern, so they pay off only where data does not fit in fast memory. For us that is a model larger than RAM (the Pi Zero with Qwen3-0.6B or 1.7B) or a microcontroller with weights in flash. Binary angles are a small, exact saving in RoPE. Culling, baking and table-seeded reciprocals are in the stack already.
 
+### cinemaESP32: real-time 3D landscapes on an ESP32-S3
+
+[cinemaESP32](https://github.com/kyoro/cinemaESP32) (kyoro, MIT; README read on 2026-12-29, not yet tested here) renders terrain, water with reflections, forests, buildings, sky and weather at 320 x 240 and 14 to 23 frames per second on an ESP32-S3 (Freenove FNK0104B: 16 MB flash, 8 MB PSRAM, ILI9341). Every frame is computed on the chip; the same code runs in a browser editor (WebAssembly). Its methods, and where they meet this project:
+
+- **Bake everything that can be computed before.** "The baker flies the camera's whole path, drops every triangle, tree and tuft that is never seen." For a model, the offline form is dropping what is never used for a task: vocabulary rows a domain never emits (a fixed, offline version of our LM-head culling and of E45a's grammar cut), or tables computed once (RoPE, our activation tables).
+- **The renderer written for this chip.** 40 strips on two cores, vector instructions, hot loops in internal RAM: the same as Pip3D's bands and PIE (E47a, E47c). On the Pi Zero's QPUs the same lesson held: the loop has to fit the instruction cache (E50e: 592 → 459 instructions, 19.1 → 9.85 ms).
+- **Half the columns per frame** (temporal interlacing; lossy). The model form is reusing last token's work (E38, delta networks), which the plan predicted gives too little reuse; not tested.
+
 ## Neural voice from a small language model
 
 ### Soprano: text-to-speech from an 80M Qwen3 model

@@ -99,6 +99,7 @@ In the same session the CPU build measured 0.63 tok/s (1,587 ms), so the GPU bui
 | Quarter squares, product tables, compiled weights, lookup-table GEMV | Ludolff (1690); 1980s games; T-MAC / LUT-GEMM; `../Compiled-Model` | Set aside: they win only on CPUs without a multiplier (AVR) | Not relevant: the QPU multiplies |
 | Weights streamed from storage | — | 49x slower (E24b) | Not relevant |
 | 2-bit pass over the whole vocabulary, exact rescoring | Demiurge (Aero-by-AI), `SmallOutput.h` | Not tested | Not tested. The LM head is 168 MB of 268, so it is a candidate for both |
+| Bake offline, drop what is never seen (a fixed vocabulary cut for a task) | cinemaESP32 (kyoro): the baker drops every triangle never seen on the camera path | Not tested (the dynamic form is `--cull`) | Not tested |
 | Ternary weights + a large hashed n-gram table (a different model, not a trick for Gemma) | ZynqGPT-885K (Rand0m-Unkn0wn), BitNet b1.58 | Not tested. 885 K ternary weights (about 200 KB) would fit the ARM11's caches and need no multiplies | Not tested |
 
 ## What decided the speed on each
@@ -122,5 +123,6 @@ In the same session the CPU build measured 0.63 tok/s (1,587 ms), so the GPU bui
 - IEEE 754 (1985).
 - [Demiurge](https://github.com/Aero-by-AI/demiurge) (Aero-by-AI, MIT).
 - [ZynqGPT-885K](https://huggingface.co/Rand0m-Unkn0wn/ZynqGPT-885K) (Rand0m-Unkn0wn, MIT).
+- [cinemaESP32](https://github.com/kyoro/cinemaESP32) (kyoro, MIT).
 - Google, Gemma 3 (the model).
 - The author's own projects: `../Compiled-Model` (blocked GEMV, compiled weights, rom-math).
