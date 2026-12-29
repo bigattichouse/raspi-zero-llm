@@ -2,8 +2,7 @@
  *
  * Included by q3pi.c when built with -DQ3_QPU. Each weight matrix is copied once into GPU memory
  * (allocated through the firmware mailbox), with the weights interleaved for the kernel (16 rows,
- * one per SIMD lane, stored as w + 128) and the block scales as fp16, two blocks per word (the
- * kernel converts them exactly, subnormals included). The kernel (q3qpu_code.h,
+ * one per SIMD lane, stored as w + 128) and the block scales as fp32. The kernel (q3qpu_code.h,
  * from experiments/e50/qpu_fused.py) computes y[r] = sum over b of (scale * xd) * (float)dot32 in
  * q3pi's order, with IEEE fp32 multiply and add emulated by integer operations, so its output is
  * bit-identical to matvec_rows on the ARM. A row whose arithmetic met a denormal, infinity or NaN
@@ -149,7 +148,7 @@ static int qpu_init(int kmax) {
 static int qpu_upload_part(const qmat_t *W, int r0, int R) {
     int K = W->cols, nb = K / 32, groups = R / 16;
     const uint8_t *P = W->p + (size_t)r0 * nb * 34;
-    if (R % 16 || K % 64 || qpu_nmats == (int)(sizeof qpu_mats / sizeof qpu_mats[0])) return 0;   /* an even block count */
+    if (R % 16 || K % 32 || qpu_nmats == (int)(sizeof qpu_mats / sizeof qpu_mats[0])) return 0;
     for (size_t i = 0; i < (size_t)R * nb; i++) {
         uint16_t h;
         memcpy(&h, P + i * 34, 2);
@@ -160,21 +159,21 @@ static int qpu_upload_part(const qmat_t *W, int r0, int R) {
     m->nth = groups < QPU_N ? groups : QPU_N;
     size_t wbytes = (size_t)R * K + 16 * QPU_INFLIGHT * 2 * 4;   /* padding: reads past the last group */
     m->off_f = (wbytes + 63) & ~(size_t)63;
-    m->off_out = m->off_f + (size_t)R * nb * 2;
+    m->off_out = m->off_f + (size_t)R * nb * 4;
     m->off_unif = m->off_out + (size_t)groups * 128;
     m->off_done = m->off_unif + (size_t)m->nth * 64;
     m->off_unif_am = m->off_done + (size_t)m->nth * 64;
     m->off_am = m->off_unif_am + (size_t)m->nth * 64;
     if (!gbuf_alloc(&m->g, m->off_am + (size_t)m->nth * 192)) return 0;
     uint32_t *stage = malloc((size_t)16 * K);
-    uint32_t *fst = calloc((size_t)8 * nb, 4);
+    float *fst = malloc((size_t)16 * nb * 4);
     for (int g = 0; g < groups; g++) {
         for (int l = 0; l < 16; l++) {
             const uint8_t *row = P + (size_t)(g * 16 + l) * nb * 34;
             for (int b = 0; b < nb; b++) {
                 uint16_t h;
                 memcpy(&h, row + b * 34, 2);
-                fst[(b / 2) * 16 + l] |= (uint32_t)h << (16 * (b & 1));
+                fst[b * 16 + l] = h2f(h);
                 for (int k = 0; k < 8; k++) {
                     uint32_t w;
                     memcpy(&w, row + b * 34 + 2 + k * 4, 4);
@@ -183,14 +182,13 @@ static int qpu_upload_part(const qmat_t *W, int r0, int R) {
             }
         }
         memcpy(m->g.arm + (size_t)g * 16 * K, stage, (size_t)16 * K);
-        memcpy(m->g.arm + m->off_f + (size_t)g * nb * 32, fst, (size_t)nb * 32);
-        memset(fst, 0, (size_t)nb * 32);
+        memcpy(m->g.arm + m->off_f + (size_t)g * nb * 64, fst, (size_t)nb * 64);
     }
     free(stage);
     free(fst);
     memset(m->g.arm + (size_t)R * K, 0, wbytes - (size_t)R * K);
     uint32_t *u = (uint32_t *)(m->g.arm + m->off_unif);
-    uint32_t gb = 16u * K, fb = (uint32_t)nb * 32, ob = m->g.bus + (uint32_t)m->off_out;
+    uint32_t gb = 16u * K, fb = (uint32_t)nb * 64, ob = m->g.bus + (uint32_t)m->off_out;
     for (int q = 0; q < m->nth; q++) {
         int n = (groups - q + m->nth - 1) / m->nth;
         uint32_t v[16] = {m->g.bus + q * gb, (uint32_t)n, (m->nth - 1) * gb, ob + q * 128u, m->nth * 128u,

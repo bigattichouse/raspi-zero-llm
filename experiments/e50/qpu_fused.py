@@ -69,10 +69,8 @@ def fused(asm, argmax=False):
     mov(rb27, 0)                        # the row sums, +0
     mov(ra28, 0)                        # the rows' flags
     L.block
-    mov(tmu1_s, ra2)                    # this block's 16 scales: fp16, two blocks per word
-    band(r1, ra9, 1, set_flags=False)   # the counter's parity = the block's (blocks per row is even)
-    shl(r1, r1, 6, set_flags=False)
-    iadd(ra2, ra2, r1, set_flags=False) # the next word after an odd block
+    mov(tmu1_s, ra2)                    # this block's 16 scales
+    iadd(ra2, ra2, rb1, set_flags=False)
     mov(r2, 0)
     for j in range(8):
         w = ra10 if j % 2 == 0 else ra11
@@ -90,26 +88,8 @@ def fused(asm, argmax=False):
     itof(rb26, r2, set_flags=False)          # exact: |integer| < 2^22
     mov(rb25, uniform)                       # xd[b]
     nop(sig='load tmu1')
-    mov(r1, r4)
-    # fp16 -> fp32, exactly as q3pi's h2f: normal: sign | ((h & 0x7fff) << 13) + 0x38000000;
-    # subnormal: itof(mantissa) with 24 off the exponent (a normal fp32); zero: signed zero
-    o.last_w = None
-    o('band', r2, ra9, 1)
-    o('shl', r2, r2, 4)                       # 0: the low half (even block), 16: the high half
-    o('shr', r1, r1, r2)                      # h in bits 0-15 (bits 16-31: the other block, or 0)
-    o('shl', rb12, r1, 16)
-    o('band', rb12, rb12, 0x80000000)         # the sign
-    o('shl', r1, r1, 17)
-    o('shr', ra12, r1, 4)                     # x = (h & 0x7fff) << 13, the other half shifted out
-    o('iadd', ra25, ra12, 0x38000000)         # normal
-    o('shr', r2, ra12, 13)
-    o('itof', r2, r2)
-    o('isub', r2, r2, 0x0c000000)             # subnormal: mantissa * 2^-24
-    o.test(ra12, 0x800000)                    # exponent field 0
-    o.mov(ra25, r2, cond='ns')
-    o.test(ra12, 0)
-    o.mov(ra25, 0, cond='zs')
-    o('bor', ra25, ra25, rb12)               # scale[r, b]
+    mov(ra25, r4)                            # scale[r, b]
+    o.last_w = 'ra25'
     if SF >= 1:
         emit_fmul(o, ra25, rb25, ra26, rb28, fm, check_inputs=False)  # scale * xd (inputs checked on the ARM)
     if SF >= 2:
@@ -202,11 +182,8 @@ class QpuFused:
         w = interleave(wq)
         self.w = drv.alloc(w.size + 16 * INFLIGHT * 2, 'uint32')
         self.w[:w.size] = w.reshape(-1)
-        assert nb % 2 == 0
-        h = scales.astype(np.float16).view(np.uint16).astype(np.uint32)   # exact: the scales are fp16
-        h = h.reshape(self.groups, 16, nb // 2, 2).transpose(0, 2, 1, 3)
-        f = h[..., 0] | (h[..., 1] << 16)                                    # (group, pair, lane)
-        self.f = drv.alloc(f.size, 'uint32')
+        f = scales.astype(np.float32).reshape(self.groups, 16, nb).transpose(0, 2, 1)
+        self.f = drv.alloc(f.size, 'float32')
         self.f[:] = f.reshape(-1)
         self.x = drv.alloc(nb * 34, 'uint32')
         self.out = drv.alloc((self.groups, 2, 16), 'uint32')
@@ -216,7 +193,7 @@ class QpuFused:
         self.done = drv.alloc((self.nth, 16), 'uint32')
         self.done[:] = 0
         self.runs = 0
-        gb, fb = 16 * self.K, nb * 32
+        gb, fb = 16 * self.K, nb * 64
         for q in range(self.nth):
             n = len(range(q, self.groups, self.nth))
             self.unif[q] = [self.w.address + q * gb, n, (self.nth - 1) * gb,
@@ -271,14 +248,6 @@ def main():
             wq = rng.integers(-128, 128, size=(R, K), dtype=np.int8)
             sc = (rng.random((R, K // 32)) * 0.02 + 1e-4).astype(np.float16).astype(np.float32)
             mats.append(((R, K), wq, sc))
-        # fp16 edge cases: subnormal, zero, negative and the largest scales
-        wq = rng.integers(-128, 128, size=(256, 640), dtype=np.int8)
-        hb = rng.integers(0, 1 << 16, size=(256, 20)).astype(np.uint16)
-        hb[(hb >> 10 & 31) == 31] &= 0xbfff                    # no inf / NaN
-        hb[::7, ::3] = rng.integers(1, 1024, size=hb[::7, ::3].shape)   # subnormal
-        hb[::11, ::5] = 0
-        hb[::13, ::4] = 0x8000                                  # -0
-        mats.append(('fp16 edges', wq, hb.view(np.float16).astype(np.float32)))
     with Driver() as drv:
         v3d = V3D()
         with np.errstate(all='ignore'):
