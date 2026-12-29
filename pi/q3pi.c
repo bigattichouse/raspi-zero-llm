@@ -666,11 +666,14 @@ int main(int argc, char **argv) {
     math_init();
     state_alloc();
 #ifdef Q3_QPU
-    if (qpu_init(FF > QD ? (FF > D ? FF : D) : (QD > D ? QD : D)) && qpu_load_model() == LMH.rows) {
-        /* The whole head is on the QPUs: score it all (exact) unless --cull was asked for. Culling runs
-         * on the ARM and reads the head from the file, which the GPU memory leaves no room to cache. */
+    if (qpu_init(FF > QD ? (FF > D ? FF : D) : (QD > D ? QD : D))) {
+        /* Score the whole head (exact) unless --cull was asked for: culling runs on the ARM and reads
+         * the head from the file, which the GPU memory leaves no room to cache (it thrashed, E50g).
+         * Head rows that did not fit in GPU memory are computed on the ARM. */
+        int head = qpu_load_model();
         if (!cull_given) g_cull = 0;
         else if (g_cull > 0) fprintf(stderr, "q3qpu: --cull %.2f scores the head on the ARM (slow: little page cache left)\n", g_cull);
+        if (head < LMH.rows) fprintf(stderr, "q3qpu: %d LM-head rows on the ARM\n", LMH.rows - head);
     }
 #endif
     model_save(&mt);

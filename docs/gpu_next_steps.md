@@ -23,12 +23,11 @@ Gemma's default is `--cull 0.6`, and the culled head ran on the ARM, reading its
 - **Result: default run 2.75 tok/s (364 ms/token), tokens identical to the exact CPU build** (5 prompts x 32).
 - Lesson: in the GPU build, nothing on the ARM may read the weights from the file every token. That also makes culling on the QPUs (E50m) the only useful way to cull.
 
-### E50h: fp16 scales on the QPU (exact; 25 MB less memory, about 6 % fewer bytes)
+### E50h: fp16 scales on the QPU: **measured, not kept**
 
-The scales are stored as fp32 (4 bytes per 32 weights). As fp16 (2 bytes) the model needs 266 MB instead of 291, so the whole LM head always fits in the 320 MB CMA pool (one 2-prompt run left the last 16,384 rows on the ARM). The conversion on the QPU is exact for normal fp16 and zero (sign, exponent + 112, mantissa << 13). Subnormal fp16 scales are flagged and their rows go to the ARM; check at load how many there are.
+The 8,376,320 Gemma scales include 490 subnormal fp16 values (no zeros, infinities or NaNs), so the decode had to handle subnormals exactly too: `itof` of the mantissa with 24 off the exponent. Two blocks' scales per word; the block counter's parity picks the half. Exact on random, edge-case (subnormal, zero, -0) and real matrices, and in q3pi (tokens identical).
 
-- Layout: two blocks' scales in one 32-bit word per lane (the texture unit reads whole words), one TMU1 request per two blocks.
-- Prediction: 2 % to 5 % faster (fewer bytes, but the loop grows by about 8 instructions, close to the instruction cache's limit); the whole head fits on every run.
+- **Result: 2.86 tok/s against 2.90 with fp32 scales (1.5 % slower)**, 16 MB less GPU memory (275.6 against 291.5 MB). The decode adds 22 instructions and the loop (481) nears the instruction cache's ~512, which costs more than the 17 MB per token saves. Reverted; the code is in commit `ac7f34d` for when memory is short.
 
 ### E50i: read back less: **done (argmax on the QPUs)**
 
@@ -44,11 +43,12 @@ The loop is 459 instructions; the QPU instruction cache holds about 512, and E50
 
 - Prediction: under 350 instructions; the large-matrix time drops from 9.85 ms toward the integer kernel's 6.5 to 7 ms, about 10 % to 20 % per token.
 
-### E50k: overlap the ARM and the QPUs (exact)
+### E50k: stack the matrices that read the same input: **done**
 
-Today the ARM waits while the QPUs run. Matrices that read the same input can go out together (q, k, v; gate, up), and the ARM can do its own work (the next norm, part of attention) where no dependency stops it.
+q, k and v (1,536 rows) and gate and up (4,096 rows) are each one GPU matrix and one launch. k and v alone are 16 row groups each, which left most of the 12 QPUs idle. The first call runs the stack and keeps all outputs; the others copy their slice if their input is byte-identical (the QPUs are deterministic, so this is exact).
 
-- Prediction: q+k+v and gate+up fused save 54 launches (about 10 ms); real overlap is limited by the model's dependencies, perhaps 10 % to 20 % of the ARM's 85 ms.
+- **Result: 2.90 → 2.99 tok/s (334 ms/token), tokens identical**; QPU calls 31,496 → 18,104 for the same run.
+- **CMA fit is not guaranteed.** One run got only part of the LM head into CMA. With Gemma's default (`--cull 0.6` on the ARM) it then thrashed again (SD reads 10 MB/s). Fixes: (1) after each matrix is copied, `madvise(MADV_DONTNEED)` lets go of its file pages; (2) if a CMA allocation fails, drop the page cache once and retry (it was needed on the next run, and then everything fit); (3) the GPU build never defaults to ARM culling. Head rows that do not fit are computed on the ARM.
 
 ### E50l: faster load
 
