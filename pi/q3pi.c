@@ -219,14 +219,22 @@ static void rmsnorm(float *o, const float *x, const float *w, int n) {
 }
 
 /* Block-32 int8 activation: q = round(x / d), d = amax / 127 at fp16 precision. */
+/* lrintf for |x| < 2^22 in round-to-nearest mode: adding 1.5 * 2^23 rounds to an integer (ties to
+ * even) and leaves it in the low mantissa bits. The same integer as lrintf, without the library call. */
+static inline int32_t rint_small(float x) {
+    float y = x + 12582912.0f;
+    uint32_t u;
+    memcpy(&u, &y, 4);
+    return (int32_t)(u - 0x4b400000u);
+}
 static void quant_act(const float *x, int n, int8_t *q, float *d) {
     for (int b = 0; b < n / 32; b++) {
         const float *xb = x + b * 32;
         float amax = 0;
-        for (int i = 0; i < 32; i++) amax = fmaxf(amax, fabsf(xb[i]));
+        for (int i = 0; i < 32; i++) { float a = fabsf(xb[i]); if (a > amax) amax = a; }   /* = fmaxf: no NaNs */
         float db = amax / 127.0f, id = db > 0 ? 1.0f / db : 0.0f;
         d[b] = to_half_prec(db);
-        for (int i = 0; i < 32; i++) q[b * 32 + i] = (int8_t)lrintf(xb[i] * id);
+        for (int i = 0; i < 32; i++) q[b * 32 + i] = (int8_t)rint_small(xb[i] * id);
     }
 }
 
@@ -418,6 +426,68 @@ static void matmul_n(float *Y, const qmat_t *W, const int8_t *xq, const float *x
     }
 }
 
+/* o[i] += p * v[i], i < n (n a multiple of 8). On the ARM11's VFP: short vectors (FPSCR.LEN = 8),
+ * one vmla for eight elements, each the same multiply-then-add (two roundings) as the scalar loop. */
+static inline void axpy(float *o, const float *v, float p, int n) {
+#if defined(__ARM_FEATURE_SIMD32) && !defined(__ARM_NEON) && defined(__ARM_FP) && !defined(__aarch64__)
+    if ((n & 7) == 0 && n > 0) {
+        uint32_t old, tmp;
+        __asm__ volatile(
+            "vmov s0, %[p]\n\t"
+            "vmrs %[old], fpscr\n\t"
+            "bic %[tmp], %[old], #0x370000\n\t"
+            "orr %[tmp], %[tmp], #0x70000\n\t"
+            "vmsr fpscr, %[tmp]\n"
+            "1:\n\t"
+            "vldmia %[o], {s8-s15}\n\t"
+            "vldmia %[v]!, {s16-s23}\n\t"
+            "vmla.f32 s8, s16, s0\n\t"
+            "subs %[n], %[n], #8\n\t"
+            "vstmia %[o]!, {s8-s15}\n\t"
+            "bne 1b\n\t"
+            "vmsr fpscr, %[old]\n\t"
+            : [o] "+r"(o), [v] "+r"(v), [n] "+r"(n), [old] "=&r"(old), [tmp] "=&r"(tmp)
+            : [p] "r"(p)
+            : "cc", "memory", "s0", "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15",
+              "s16", "s17", "s18", "s19", "s20", "s21", "s22", "s23");
+        return;
+    }
+#endif
+    for (int i = 0; i < n; i++) o[i] += p * v[i];
+}
+
+/* The 4 scores of 4 query heads (sharing one key head) against key k: s[h] = sum over i of
+ * q4[i * 4 + h] * k[i], in i order, as the scalar loop does for each head. VFP short vectors
+ * (FPSCR.LEN = 4): one vmla per i for the 4 heads. Returns 0 where the asm path is not built. */
+static inline int dot4heads(float *s, const float *q4, const float *k, int n) {
+#if defined(__ARM_FEATURE_SIMD32) && !defined(__ARM_NEON) && defined(__ARM_FP) && !defined(__aarch64__)
+    uint32_t old, tmp, zero = 0;
+    __asm__ volatile(
+        "vmov s8, %[z]\n\tvmov s9, %[z]\n\tvmov s10, %[z]\n\tvmov s11, %[z]\n\t"
+        "vmrs %[old], fpscr\n\t"
+        "bic %[tmp], %[old], #0x370000\n\t"
+        "orr %[tmp], %[tmp], #0x30000\n\t"
+        "vmsr fpscr, %[tmp]\n"
+        "1:\n\t"
+        "vldmia %[q]!, {s16-s23}\n\t"
+        "vldmia %[k]!, {s0-s1}\n\t"
+        "vmla.f32 s8, s16, s0\n\t"
+        "subs %[n], %[n], #2\n\t"
+        "vmla.f32 s8, s20, s1\n\t"
+        "bne 1b\n\t"
+        "vmsr fpscr, %[old]\n\t"
+        "vstmia %[s], {s8-s11}\n\t"
+        : [q] "+r"(q4), [k] "+r"(k), [n] "+r"(n), [old] "=&r"(old), [tmp] "=&r"(tmp)
+        : [z] "r"(zero), [s] "r"(s)
+        : "cc", "memory", "s0", "s1", "s8", "s9", "s10", "s11",
+          "s16", "s17", "s18", "s19", "s20", "s21", "s22", "s23");
+    return 1;
+#else
+    (void)s; (void)q4; (void)k; (void)n;
+    return 0;
+#endif
+}
+
 /* ---------- state (buffers hold up to KMAX positions) ---------- */
 static int CTX = 1024;
 static float *X, *Hb, *Q, *K, *Vv, *ATT, *O, *G, *U, *SC, *Kc, *Vc, *LOG, *CS;
@@ -571,14 +641,32 @@ static void step_multi(const int *toks, int n, int pos0, int *out) {
         for (int t = 0; t < n; t++) {
             int pos = pos0 + t;
             int lo = (!glob && WINDOW && pos - WINDOW + 1 > 0) ? pos - WINDOW + 1 : 0, nk = pos - lo + 1;
+            /* 4 heads per key head: their scores together (the same sums, E51g) */
+            static float q4[4 * 512], sc4[4 * 4096];
+            int four = NH / NKV == 4 && HD % 2 == 0 && HD <= 512 && nk <= 4096;
+            if (four) {
+                for (int g = 0; g < NKV && four; g++) {
+                    for (int hh = 0; hh < 4; hh++)
+                        for (int i = 0; i < HD; i++) q4[i * 4 + hh] = Q[(size_t)t * QD + (g * 4 + hh) * HD + i];
+                    for (int j = 0; j < nk && four; j++) {
+                        float s4[4];
+                        four = dot4heads(s4, q4, kc + (size_t)(lo + j) * KVD + g * HD, HD);
+                        for (int hh = 0; hh < 4; hh++) sc4[(size_t)(g * 4 + hh) * nk + j] = s4[hh];
+                    }
+                }
+            }
             for (int h = 0; h < NH; h++) {
                 const float *q = Q + (size_t)t * QD + h * HD;
                 int kvh = h / (NH / NKV);
                 float m = -INFINITY;
                 for (int j = 0; j < nk; j++) {
-                    const float *kr = kc + (size_t)(lo + j) * KVD + kvh * HD;
-                    float s = 0;
-                    for (int i = 0; i < HD; i++) s += q[i] * kr[i];
+                    float s;
+                    if (four) s = sc4[(size_t)h * nk + j];
+                    else {
+                        const float *kr = kc + (size_t)(lo + j) * KVD + kvh * HD;
+                        s = 0;
+                        for (int i = 0; i < HD; i++) s += q[i] * kr[i];
+                    }
                     SC[j] = s * ASCALE;
                     if (SC[j] > m) m = SC[j];
                 }
@@ -590,7 +678,7 @@ static void step_multi(const int *toks, int n, int pos0, int *out) {
                 for (int j = 0; j < nk; j++) {
                     const float *vr = vc + (size_t)(lo + j) * KVD + kvh * HD;
                     float p = SC[j] * inv;
-                    for (int i = 0; i < HD; i++) o[i] += p * vr[i];
+                    axpy(o, vr, p, HD);
                 }
             }
         }

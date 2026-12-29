@@ -34,13 +34,14 @@ Last update: 2026-12-29 (E48 complete; E50f: q3pi on the Pi Zero's GPU, 2.74 tok
 | Bit-twiddling instead of a table | classic float hacks | fp16 → fp32 from shifts and an add; the 256 KB table thrashed the 16 KB cache | on | Whole token 1.29x (0.38 → 0.49 tok/s), tokens identical |
 | Unroll-and-jam (register blocking) | 1970s compilers; BLAS; blocked GEMV in `../Compiled-Model` (8 rows per pass, 7.8x int8 on the i7) | Two weight rows per pass, so each activation load serves both | on | Decode 1.32x (2,027 → 1,537 ms, 0.49 → 0.65 tok/s), tokens identical; in the prompt path about 4 % (within noise) |
 | VFP RunFast (flush-to-zero) | ARM11 VFP mode (early 2000s) | Denormals become zero instead of trapping to slow kernel code | off (opt-in `-DQ3_RUNFAST`) | 2 % (1,537 → 1,506 ms), tokens identical; within noise, so not the default |
-| Short vector mode | ARM VFPv2 / VFP11 vector registers (2002; deprecated in ARMv7, removed in ARMv8) | `FPSCR.LEN = 8`: one `vmul` and one `vmla` apply eight rows' block scales in the GPU path (E50d) | testing (branch `e50-qpu`) | Scale step 43 → 31 ns per block (0.36 → 0.26 s per token), outputs identical; now limited by the ARM's 375 MB/s read |
+| Short vector mode | ARM VFPv2 / VFP11 vector registers (2002; deprecated in ARMv7, removed in ARMv8) | `FPSCR.LEN = 8` or 4: attention's value accumulation (8 elements per `vmla`) and the 4 query heads' dot products (one 4-wide `vmla` per element); earlier the scale step of an intermediate GPU design (E50d) | on (ARMv6, both builds; E51g) | Tokens identical; GPU build 3.60 → 4.00 tok/s with the next row. Scale step (E50d) 43 → 31 ns per block |
+| Magic-number rounding | classic float hack (adding 1.5 · 2^23 rounds to an integer) | `lrintf` in the activation quantization without the library call (exact for \|x\| < 2^22) | on (E51g) | Part of the 3.60 → 4.00 tok/s step on the GPU build; tokens identical |
 
 ## The GPU nobody uses
 
 | Trick | Origin | What it does here | Status | Measured effect |
 | --- | --- | --- | --- | --- |
-| General-purpose computing on the GPU | VideoCore IV QPUs (2012); py-videocore / Idein; GPU_FFT (Andrew Holme) | The Pi Zero's 12-core GPU, idle in a headless board, does the whole Q8_0 matrix-vector product (E50) | testing (branch `e50-qpu`, `-DQ3_QPU`) | **Gemma 3 270M at 3.57 tok/s exact (tokens identical) against 0.63 on the ARM11: 5.7x.** fp32 sgemm 8.0 GFLOPS against 0.0285 on the ARM (280x); streaming read 1.0–1.5 GB/s |
+| General-purpose computing on the GPU | VideoCore IV QPUs (2012); py-videocore / Idein; GPU_FFT (Andrew Holme) | The Pi Zero's 12-core GPU, idle in a headless board, does the whole Q8_0 matrix-vector product (E50) | testing (branch `e50-qpu`, `-DQ3_QPU`) | **Gemma 3 270M at 4.00 tok/s exact (tokens identical) against 0.64 on the ARM11: 6.25x.** fp32 sgemm 8.0 GFLOPS against 0.0285 on the ARM (280x); streaming read 1.0–1.5 GB/s |
 
 ## Visibility and level of detail (from game engines)
 
