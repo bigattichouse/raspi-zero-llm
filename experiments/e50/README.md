@@ -140,6 +140,7 @@ The whole model needs about 302 MB of GPU memory (268 MB of weights, 34 MB of fp
 | All 126 layer matrices + 245,760 of 262,144 LM-head rows in CMA (279.6 MB) | **tokens identical** to the ARM build; 9,144 QPU calls, 0 rows redone |
 | Speed | **2.50 tok/s (401 ms/token)** against 0.67 tok/s (1,497 ms) for the ARM build: **3.7x, exact**. Per token: QPUs about 254 ms, read-back 25 ms (2 MB of uncached outputs and flags for the head), the last head part on the ARM about 60 ms |
 | Load | 27 s (copying 280 MB into uncached memory) |
+| Default setting (no `--cull`; Gemma's default 0.6 ran the culled head on the ARM from the file) | **thrashed** (SD reads 10 MB/s, swap; 1 of 5 prompts in 25 min). Fixed (E50g): with the whole head on the QPUs the default is the full exact head: 2.75 tok/s, tokens identical |
 | **All 5 prompts x 32 tokens** (`data/prompts.ids`): all 126 layer matrices and **all 262,144 LM-head rows** in CMA (291 MB; this run the whole head fit) | **tokens identical**, 139 of 139; 31,496 QPU calls, 0 rows redone. **2.74 tok/s (365 ms/token) against 0.63 tok/s (1,587 ms) for the ARM build: 4.35x, exact.** 53 °C, not throttled |
 
 ## What it means

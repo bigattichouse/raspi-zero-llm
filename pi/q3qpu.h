@@ -284,7 +284,7 @@ static int qpu_matvec(float *y, const qmat_t *W, const int8_t *xq, const float *
 }
 
 /* Every matrix of the model, layers first, then the LM head, until GPU memory runs out. */
-static void qpu_load_model(void) {
+static int qpu_load_model(void) {   /* returns the LM-head rows in GPU memory */
     int up = 0, total = 0;
     for (int l = 0; l < NL; l++) {
         const qmat_t *ms[7] = {&L[l].wq, &L[l].wk, &L[l].wv, &L[l].wo, &L[l].wg, &L[l].wu, &L[l].wd};
@@ -293,4 +293,5 @@ static void qpu_load_model(void) {
     int head = qpu_upload(&LMH);
     fprintf(stderr, "q3qpu: %d of %d layer matrices and %d of %d LM-head rows in GPU memory (%.1f MB, %s)\n",
             up, total, head, LMH.rows, qpu_bytes / 1048576.0, qpu_nmats && qpu_mats[0].g.fd >= 0 ? "CMA" : "gpu_mem");
+    return head;
 }

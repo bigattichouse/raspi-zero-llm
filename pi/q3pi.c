@@ -657,12 +657,18 @@ int main(int argc, char **argv) {
         load(draftp); state_alloc(); model_save(&md);
     }
     load(argv[1]);
+    int cull_given = g_cull >= 0;
     if (g_cull < 0) g_cull = GEMMA ? 0.6f : 0;
     if (NCLU == 0) g_cull = 0;   /* no vocabulary clusters in the file: full LM head */
     math_init();
     state_alloc();
 #ifdef Q3_QPU
-    if (qpu_init(FF > QD ? (FF > D ? FF : D) : (QD > D ? QD : D))) qpu_load_model();
+    if (qpu_init(FF > QD ? (FF > D ? FF : D) : (QD > D ? QD : D)) && qpu_load_model() == LMH.rows) {
+        /* The whole head is on the QPUs: score it all (exact) unless --cull was asked for. Culling runs
+         * on the ARM and reads the head from the file, which the GPU memory leaves no room to cache. */
+        if (!cull_given) g_cull = 0;
+        else if (g_cull > 0) fprintf(stderr, "q3qpu: --cull %.2f scores the head on the ARM (slow: little page cache left)\n", g_cull);
+    }
 #endif
     model_save(&mt);
     fprintf(stderr, "loaded %s: %s D=%d layers=%d V=%d in %.2f s%s\n", argv[1], GEMMA ? "gemma3" : NOQKN ? "llama" : "qwen3", D, NL, V,

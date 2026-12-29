@@ -15,12 +15,13 @@ Order: exact changes first, then lossy (culling) last, as for the CPU build. Eac
 
 ## Steps
 
-### E50g: the GPU build's default when the LM head is on the QPUs (bug-sized, do first)
+### E50g: the GPU build's default when the LM head is on the QPUs: **done**
 
-Gemma's default is `--cull 0.6`, and the culled head runs on the ARM, so `sudo ./q3pi_qpu model` without `--cull 0` runs much slower than 2.74 tok/s. Measured: the default-setting run took over 10 minutes for 5 prompts x 32 tokens; the figure goes here when it finishes.
+Gemma's default is `--cull 0.6`, and the culled head ran on the ARM, reading its rows from the model file. With 291 MB held in CMA, Linux has about 130 MB left, so those pages no longer stay cached. The default-setting run **thrashed**: the SD card read about 10 MB/s nonstop, swap was in use, and only 1 of 5 prompts finished in 25 minutes. It was stopped.
 
-- Change: when the whole LM head is in GPU memory and the user gave no `--cull`, use the full (exact) head. `--cull F` still works when asked for.
-- Test: default run = `--cull 0` run, tokens identical, same speed.
+- Change (`q3pi.c`, `-DQ3_QPU` only): when the whole LM head is in GPU memory and no `--cull` was given, score the full head (exact). An explicit `--cull F` still works, with a warning.
+- **Result: default run 2.75 tok/s (364 ms/token), tokens identical to the exact CPU build** (5 prompts x 32).
+- Lesson: in the GPU build, nothing on the ARM may read the weights from the file every token. That also makes culling on the QPUs (E50m) the only useful way to cull.
 
 ### E50h: fp16 scales on the QPU (exact; 25 MB less memory, about 6 % fewer bytes)
 
