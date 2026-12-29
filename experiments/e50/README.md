@@ -140,6 +140,7 @@ The whole model needs about 302 MB of GPU memory (268 MB of weights, 34 MB of fp
 | All 126 layer matrices + 245,760 of 262,144 LM-head rows in CMA (279.6 MB) | **tokens identical** to the ARM build; 9,144 QPU calls, 0 rows redone |
 | Speed | **2.50 tok/s (401 ms/token)** against 0.67 tok/s (1,497 ms) for the ARM build: **3.7x, exact**. Per token: QPUs about 254 ms, read-back 25 ms (2 MB of uncached outputs and flags for the head), the last head part on the ARM about 60 ms |
 | Load | 27 s (copying 280 MB into uncached memory) |
+| **All 5 prompts x 32 tokens** (`data/prompts.ids`): all 126 layer matrices and **all 262,144 LM-head rows** in CMA (291 MB; this run the whole head fit) | **tokens identical**, 139 of 139; 31,496 QPU calls, 0 rows redone. **2.74 tok/s (365 ms/token) against 0.63 tok/s (1,587 ms) for the ARM build: 4.35x, exact.** 53 °C, not throttled |
 
 ## What it means
 
@@ -156,7 +157,7 @@ The whole model needs about 302 MB of GPU memory (268 MB of weights, 34 MB of fp
 
 ## Resume here (state on 2026-12-29)
 
-**Done:** E50a (QPU compute works), E50b (bandwidth 1.0 to 1.2 GB/s), E50c (exact int8 kernel at the bandwidth ceiling), E50d (direct launch; ARM scale step measured), **E50e (the whole matrix-vector product on the QPUs, bit-identical, 2048x640 in 1.46 ms)**. **E50f:** q3pi with `-DQ3_QPU` gives **2.50 tok/s exact** (tokens identical) on the Pi Zero, with the model in a 320 MB CMA pool. `gpu_mem=368` made the Pi unbootable; it was restored with `pi/restore_gpu64.sh` (`config.txt.gpu64`), and the CMA route replaced it. **Next:** the last LM-head part (fp16 scales on the QPU save 25 MB), a cheaper read-back of the head's flags, fewer instructions in the loop (459, under the cache's ~512), a faster load. The table below is the estimate from before E50d.
+**Done:** E50a (QPU compute works), E50b (bandwidth 1.0 to 1.2 GB/s), E50c (exact int8 kernel at the bandwidth ceiling), E50d (direct launch; ARM scale step measured), **E50e (the whole matrix-vector product on the QPUs, bit-identical, 2048x640 in 1.46 ms)**. **E50f:** q3pi with `-DQ3_QPU` gives **2.74 tok/s exact** (tokens identical, 5 prompts x 32) on the Pi Zero, 4.35x the ARM build, with the model in a 320 MB CMA pool. `gpu_mem=368` made the Pi unbootable; it was restored with `pi/restore_gpu64.sh` (`config.txt.gpu64`), and the CMA route replaced it. **Next:** the last LM-head part (fp16 scales on the QPU save 25 MB), a cheaper read-back of the head's flags, fewer instructions in the loop (459, under the cache's ~512), a faster load. The table below is the estimate from before E50d.
 
 Per token on Gemma (18 layers x 7 matrices + the LM head = 127 launches), from the E50c numbers:
 
