@@ -289,7 +289,7 @@ class QpuFused:
         dt = time.perf_counter() - t0
         o = np.array(self.out)
         y = o[:, 0, :].reshape(-1).view(np.float32)
-        flag = o[:, 1, :].reshape(-1) != 0
+        flag = (o[:, 1, :].reshape(-1) >> 8) != 0   # a flag: bits above 7 (E51k)
         return y, flag, dt
 
 

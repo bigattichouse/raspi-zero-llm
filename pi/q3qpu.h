@@ -6,7 +6,7 @@
  * from experiments/e50/qpu_fused.py) computes y[r] = sum over b of (scale * xd) * (float)dot32 in
  * q3pi's order, with IEEE fp32 multiply and add emulated by integer operations, so its output is
  * bit-identical to matvec_rows on the ARM. A row whose arithmetic met a denormal, infinity or NaN
- * is flagged and recomputed on the ARM; a matrix that does not fit stays on the ARM.
+ * is flagged (its flag word has bits above 7 set) and recomputed on the ARM; a matrix that does not fit stays on the ARM.
  *
  * Needs: root (/dev/mem, /dev/vcsm-cma), the vc4 KMS driver off, and GPU-visible memory: a large
  * CMA pool (cma=320M in cmdline.txt; memory through the vcsm-cma driver, freed by the kernel when
@@ -406,7 +406,7 @@ static int qpu_matvec_stack(float *y, const qmat_t *W, qpu_mat_t *m, const int8_
             memcpy(blk, o + g * 32, sizeof blk);
             memcpy(qpu_cache_y + g * 16, blk, 64);
             for (int l = 0; l < 16; l++)
-                if (blk[16 + l]) {   /* the row's own matrix, on the ARM */
+                if (blk[16 + l] >> 8) {   /* the row's own matrix, on the ARM */
                     int r = g * 16 + l, j = 0;
                     while (j + 1 < m->nmem && r >= m->mem_off[j + 1]) j++;
                     arm_rows(qpu_cache_y + r, m->mem[j], r - m->mem_off[j], r - m->mem_off[j] + 1, xq, xd);
@@ -446,7 +446,7 @@ static int qpu_matvec(float *y, const qmat_t *W, const int8_t *xq, const float *
             memcpy(blk, o + g * 32, sizeof blk);
             memcpy(y + rr, blk, 64);
             for (int l = 0; l < 16; l++)
-                if (blk[16 + l]) { arm_rows(y + rr + l, W, rr + l, rr + l + 1, xq, xd); qpu_flagged++; }
+                if (blk[16 + l] >> 8) { arm_rows(y + rr + l, W, rr + l, rr + l + 1, xq, xd); qpu_flagged++; }
         }
         trun += t2 - t1; tread += qpu_now() - t2;
         covered += m->rows;
@@ -496,7 +496,7 @@ static int qpu_argmax(const qmat_t *W, const int8_t *xq, const float *xd, int *b
         for (int q = 0; q < m->nth; q++)
             for (int l = 0; l < 16; l++) {
                 int32_t k = (int32_t)res[q * 48 + l], row = (int32_t)res[q * 48 + 16 + l];
-                if (res[q * 48 + 32 + l]) return 0;   /* a flagged row: recompute everything */
+                if (res[q * 48 + 32 + l] >> 8) return 0;   /* a flagged row: recompute everything */
                 if (row < 0) continue;                /* a lane with no rows */
                 row += m->r0;
                 if (k > bk || (k == bk && row < br)) { bk = k; br = row; }
@@ -557,7 +557,7 @@ static int qpu_rows_lists(float *y, const qmat_t *W, const int *r0, const int *r
             memcpy(blk, o + g * 32, sizeof blk);
             memcpy(y + rr, blk, 64);
             for (int l = 0; l < 16; l++)
-                if (blk[16 + l]) { arm_rows(y + rr + l, W, rr + l, rr + l + 1, xq, xd); qpu_flagged++; }
+                if (blk[16 + l] >> 8) { arm_rows(y + rr + l, W, rr + l, rr + l + 1, xq, xd); qpu_flagged++; }
         }
         trun += t2 - t1; tread += qpu_now() - t2;
     }
@@ -635,7 +635,7 @@ static int qpu_argmax_lists(const qmat_t *W, const int *r0, const int *r1, int n
             for (int l = 0; l < 16; l++) {
                 int32_t k = (int32_t)res[q * 48 + l];
                 uint32_t rw = res[q * 48 + 16 + l];
-                if (res[q * 48 + 32 + l]) return 0;   /* a flagged row */
+                if (res[q * 48 + 32 + l] >> 8) return 0;   /* a flagged row */
                 if (rw == 0xffffffffu) continue;       /* no row of a chosen cluster in this lane */
                 int row = (int)(rw & 0x3fffffffu) + m->r0;
                 if (k > bk) { bk = k; br = row; ntop = 1; tie = (rw >> 30) & 1; }

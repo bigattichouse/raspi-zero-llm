@@ -34,6 +34,7 @@ The same engine also runs Qwen3-0.6B, Qwen3-1.7B and MiniCPM5-2B. On the Pi Zero
 | GPU build, exact (E50g–k: argmax on the GPU, stacked launches, scheduled loop) | 3.30 tok/s | 303 | 13x | identical |
 | GPU build, exact (E51b-d: exact short multiply, 6-instruction word loop) | 3.57 tok/s | 280 | 14x | identical |
 | **GPU build, exact (E51f-g: reliable CMA fit, attention and quantization in VFP vectors)** | **4.00 tok/s** | **250** | **16x** | **identical** |
+| GPU build, `--cull 0.6` (E51i-j: vector centroid scoring, masked argmax on the GPU) | 4.45 tok/s | 225 | 18x | the same as the CPU build's `--cull 0.6` |
 
 In the same session the CPU build measured 0.63 tok/s (1,587 ms), so the GPU build is **5.2x the best exact CPU build**. It is also faster than the CPU build with lossy culling at 30 %.
 
@@ -101,7 +102,7 @@ In the same session the CPU build measured 0.63 tok/s (1,587 ms), so the GPU bui
 
 | Trick | Source | CPU build | GPU build |
 | --- | --- | --- | --- |
-| Vocabulary culling: score only the clusters that can win | Quake (1996) potentially visible sets | 1.25x at 60 % (no answer changed in 45 prompts); 1.58x at 30 % (lossy) | Not yet: with `--cull` the culled head runs on the ARM. Lossy, so it comes last |
+| Vocabulary culling: score only the clusters that can win | Quake (1996) potentially visible sets | 1.25x at 60 % (no answer changed in 45 prompts); 1.58x at 30 % (lossy) | On the GPU since E50m/E51i-j: the same clusters and the same token as the CPU build's `--cull`, found by a masked argmax on the QPUs; 4.0 → 4.45 tok/s at 60 % |
 | Quarter squares, product tables, compiled weights, lookup-table GEMV | Ludolff (1690); 1980s games; T-MAC / LUT-GEMM; `../Compiled-Model` | Set aside: they win only on CPUs without a multiplier (AVR) | Not relevant: the QPU multiplies |
 | Weights streamed from storage | — | 49x slower (E24b) | Not relevant |
 | 2-bit pass over the whole vocabulary, exact rescoring | Demiurge (Aero-by-AI), `SmallOutput.h` | Not tested | Not tested. The LM head is 168 MB of 268, so it is a candidate for both |

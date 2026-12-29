@@ -352,21 +352,21 @@ class Ops:
 def flag_special(o, e, x, mant_src, FLAG, T):
     """FLAG = 1 where exponent e is 255, or e is 0 with a nonzero mantissa (denormal)."""
     o.test(e, 255)
-    o.mov(FLAG, 1, cond='zs')
+    o.mov(FLAG, 256, cond='zs')
     o.mov(T, 0)
     o.test(e, 0)
     o('band', T, mant_src, MANT, cond='zs')
     o.test(T, 0)
-    o.mov(FLAG, 1, cond='zc')
+    o.mov(FLAG, 256, cond='zc')
 
 
-def flag_range(o, E, RF):
-    """RF = 1 where the exponent E (signed) is <= 0 or >= 255."""
-    o.mov(RF, 0)
-    o.test(E, 1)
-    o.mov(RF, 1, cond='ns')
-    o.test(E, 255)
-    o.mov(RF, 1, cond='nc')
+def flag_range(o, E, RF, x):
+    """RF >> 8 nonzero where the exponent E (signed) is <= 0 or >= 255: (E - 1) | (E + 1) has a bit
+    at 8 or above exactly then (for E in [1, 254] both are in [0, 255]). 3 instructions, no flags
+    (E51k). A row's flag is "bits above 7 set"; x is a scratch register."""
+    o('isub', x, E, 1)
+    o('iadd', RF, E, 1)
+    o('bor', RF, RF, x)
 
 
 def emit_fmul(o, A, B, OUT, FLAG, t, check_inputs=True):
@@ -426,7 +426,7 @@ def emit_fmul(o, A, B, OUT, FLAG, t, check_inputs=True):
     o('shr', x, m, 24)
     o('shr', m, m, x)
     o('iadd', E, E, x)
-    flag_range(o, E, RF)
+    flag_range(o, E, RF, x)
     o('shl', OUT, E, 23)
     o('band', x, m, MANT)
     o('bor', OUT, OUT, x)
@@ -501,7 +501,7 @@ def emit_fadd(o, A, B, OUT, FLAG, t, check_inputs=True):
     o('shr', x, m, 24)
     o('shr', m, m, x)
     o('iadd', E, E, x)
-    flag_range(o, E, RF)
+    flag_range(o, E, RF, x)
     o('shl', OUT, E, 23)
     o('band', x, m, MANT)
     o('bor', OUT, OUT, x)
@@ -544,7 +544,7 @@ def emit_fmul_short(o, A, B, OUT, FLAG, t):
     o('isub', E, E, 127)
     o('isub', ma, 3, top)                  # shift to bit 23: 3, or 2 when top
     o('shl', P, P, ma)
-    flag_range(o, E, RF)
+    flag_range(o, E, RF, ma)
     o('shl', OUT, E, 23)
     o('band', P, P, MANT)
     o('bor', OUT, OUT, P)
@@ -658,7 +658,7 @@ def main():
                 o = np.array(out)
                 for k, (op, fn) in enumerate([('fmul', ref.fmul), ('fadd', ref.fadd)]):
                     got = o[:, 2 * k, :].reshape(-1)
-                    gflag = o[:, 2 * k + 1, :].reshape(-1) != 0
+                    gflag = (o[:, 2 * k + 1, :].reshape(-1) >> 8) != 0   # a flag: bits above 7 (E51k)
                     want, wflag = fn(a.view(np.uint32), b.view(np.uint32))
                     wrong = int(((got != want) & ~wflag).sum())
                     fl = int((gflag != wflag).sum())
