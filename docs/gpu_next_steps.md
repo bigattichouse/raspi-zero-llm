@@ -62,11 +62,13 @@ The load copies 291 MB into uncached memory (about 27 s). Write whole 64-byte li
 
 - Prediction: under 10 s.
 
-### E50m: culling on the QPUs (lossy, last)
+### E50m: culling on the QPUs (lossy): **works, no gain yet**
 
-The CPU build's `--cull 0.6` gave 1.25x with no answer changed in 45 prompts. On the GPU build the head is 168 MB of the 268 MB per token, so culling there should give more. The cluster ranges are not aligned to 16 rows, so launch the aligned cover of each chosen cluster (or one launch with a row list) and ignore the extra rows.
+A third kernel (`fused(glist=True)`, 397 instructions) takes its 16-row groups from a list in memory (the group number, read by every lane through the idle TMU0) and writes each group to its own output slot. q3pi picks the clusters exactly as the CPU build does, the QPUs compute the groups those clusters touch (about 7 % extra rows at the cluster edges, ignored), and the ARM runs the CPU build's comparison loop on the same (bit-identical) logits.
 
-- Prediction: about 1.4x at 60 % (about 3.8 tok/s), the same answers as the CPU build's `--cull 0.6`.
+- **Result: the same tokens as the CPU build's `--cull 0.6`** on 5 prompts x 32; **3.32 tok/s, against 3.30 for the exact full head: no gain.** Per token the QPUs save about 49 ms, but the read-back costs about 10 ms more (157 k logits instead of 192 argmax candidates), and the ARM's cluster scoring (1,024 fp32 centroids x 640, 2.6 MB read per token) and selection cost about 39 ms.
+- CPU build for reference: `--cull 0.6` 0.80 tok/s in the same session.
+- To make it pay: score the centroids with VFP short vectors over a transposed copy (the same arithmetic per cluster, so the same clusters; bounded by the 2.6 MB read, about 7 ms), select clusters with a partial sort, and use an argmax kernel with a per-lane mask instead of reading the logits back. Estimate: about 3.7 to 3.9 tok/s.
 
 ### Also worth a test later
 

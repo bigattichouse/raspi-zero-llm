@@ -499,6 +499,27 @@ static int lm_argmax(const float *hn, const int8_t *xq, const float *xd) {
             for (int i = 0; i < D; i++) s += ce[i] * hn[i];
             CS[c] = s;
         }
+#ifdef Q3_QPU
+        {   /* E50m: the same clusters in the same order, their rows from the QPUs (the same values as
+             * matvec_rows), then the same comparisons: the same token as the ARM's culled head */
+            static int cr0[4096], cr1[4096];
+            static float cs2[4096];
+            int nsel = 0, got2 = 0;
+            memcpy(cs2, CS, sizeof(float) * NCLU);
+            while (got2 < want) {
+                int c = 0;
+                for (int k = 1; k < NCLU; k++) if (cs2[k] > cs2[c]) c = k;
+                cs2[c] = -INFINITY;
+                cr0[nsel] = CSTART[c]; cr1[nsel] = CSTART[c + 1]; nsel++;
+                got2 += CSTART[c + 1] - CSTART[c];
+            }
+            if (NCLU <= 4096 && qpu_rows_lists(LOG, &LMH, cr0, cr1, nsel, xq, xd, matvec_rows)) {
+                for (int k = 0; k < nsel; k++)
+                    for (int i = cr0[k]; i < cr1[k]; i++) if (LOG[i] > bv) { bv = LOG[i]; best = i; }
+                return best;
+            }
+        }
+#endif
         while (got < want) {
             int c = 0;
             for (int k = 1; k < NCLU; k++) if (CS[k] > CS[c]) c = k;
@@ -672,7 +693,8 @@ int main(int argc, char **argv) {
          * Head rows that did not fit in GPU memory are computed on the ARM. */
         int head = qpu_load_model();
         if (!cull_given) g_cull = 0;
-        else if (g_cull > 0) fprintf(stderr, "q3qpu: --cull %.2f scores the head on the ARM (slow: little page cache left)\n", g_cull);
+        else if (g_cull > 0 && head < LMH.rows)
+            fprintf(stderr, "q3qpu: --cull %.2f with the head not wholly in GPU memory runs on the ARM (slow)\n", g_cull);
         if (head < LMH.rows) fprintf(stderr, "q3qpu: %d LM-head rows on the ARM\n", LMH.rows - head);
     }
 #endif

@@ -29,10 +29,15 @@ INFLIGHT = 4
 
 
 @qpu
-def fused(asm, argmax=False):
+def fused(asm, argmax=False, glist=False):
     """argmax=True (for the LM head): no per-row output; each lane keeps its best logit and row
     (ties: the first, as q3pi's `>` loop), and each QPU writes 3 rows at the end: best keys, best rows,
-    the OR of every row's flags. Two more uniforms: this QPU's first row (q * 16), rows per step (nth * 16)."""
+    the OR of every row's flags. Two more uniforms: this QPU's first row (q * 16), rows per step (nth * 16).
+    glist=True (the culled LM head, E50m): the groups come from a list in memory (one word each, the
+    group number); each group's 16 outputs and flags go to its own slot. Uniforms then mean: -, groups,
+    weight base, output base, bytes per weight group, x stream, blocks, scale base, bytes per scale
+    group, list address, -."""
+    assert not (argmax and glist)
     consts = load_consts(globals(), [ra0, ra23, ra24, ra30, ra31],
                          [rb0, rb5, rb6, rb7, rb8, rb9, rb23, rb24, rb30])
     o = Ops(globals(), consts)
@@ -53,6 +58,10 @@ def fused(asm, argmax=False):
     iadd(r0, r0, r1, set_flags=False)
     iadd(ra2, ra2, r1, set_flags=False)
     ldi(rb1, 64)
+    if glist:
+        mov(rb31, r1)                              # 4 * lane
+        mov(ra8, ra2)                              # scale base (+ 4 * lane, set above)
+        isub(ra8, ra8, r1, set_flags=False)        # back to the base
     if argmax:
         mov(r1, element_number)
         iadd(ra7, r1, uniform, set_flags=False)   # this lane's first row
@@ -61,6 +70,19 @@ def fused(asm, argmax=False):
         ldi(rb11, -1)                              # its row
         mov(ra8, 0)                                # the flags of all rows
     L.group
+    if glist:                                      # the next group from the list (TMU0 is idle here)
+        mov(tmu0_s, ra7)
+        nop(sig='load tmu0')
+        mov(r2, r4)                                # the group number (the same in every lane)
+        iadd(ra7, ra7, 4, set_flags=False)
+        imul24(r1, r2, rb4)                        # * bytes per weight group
+        iadd(r1, r1, rb2, set_flags=False)
+        iadd(r0, r1, rb31, set_flags=False)        # this lane's weights
+        imul24(r1, r2, rb3)                        # * bytes per scale group
+        iadd(r1, r1, ra8, set_flags=False)
+        iadd(ra2, r1, rb31, set_flags=False)       # this lane's scales
+        shl(r1, r2, 7, set_flags=False)            # * 128: the group's output slot
+        iadd(rb10, r1, ra3, set_flags=False)
     mov(uniforms_address, ra5)
     for _ in range(INFLIGHT):
         mov(tmu0_s, r0)
@@ -110,10 +132,11 @@ def fused(asm, argmax=False):
     nop()
     for _ in range(INFLIGHT):           # the extra weight requests past the group's end
         nop(sig='load tmu0')
-    for _ in range(INFLIGHT):
-        isub(r0, r0, rb1, set_flags=False)
-    iadd(r0, r0, rb2, set_flags=False)
-    iadd(ra2, ra2, rb3, set_flags=False)
+    if not glist:
+        for _ in range(INFLIGHT):
+            isub(r0, r0, rb1, set_flags=False)
+        iadd(r0, r0, rb2, set_flags=False)
+        iadd(ra2, ra2, rb3, set_flags=False)
     if argmax:
         # float order as integers: key = u ^ ((u >> 31) & 0x7fffffff), with -0 as +0 (they compare equal)
         o.last_w = None
@@ -139,18 +162,19 @@ def fused(asm, argmax=False):
         mov(vpm, rb27)
         mov(vpm, ra28)
         setup_dma_store(nrows=2)
-        start_dma_store(ra3)
+        start_dma_store(rb10 if glist else ra3)
         wait_dma_store()
         mutex_release()
-        iadd(ra3, ra3, rb4, set_flags=False)
+        if not glist:
+            iadd(ra3, ra3, rb4, set_flags=False)
     nop()
     isub(ra1, ra1, 1)
     jzc(L.group)
     nop()
     nop()
     nop()
-    mutex_acquire()
     if argmax:
+        mutex_acquire()
         setup_dma_store_stride(0)
         setup_vpm_write()
         mov(vpm, rb10)
@@ -158,13 +182,16 @@ def fused(asm, argmax=False):
         mov(vpm, ra8)
         setup_dma_store(nrows=3)
         start_dma_store(ra3)
-    else:
+        wait_dma_store()
+        mutex_release()
+    elif not glist:                                # (glist: ra7 is the list pointer; no done row)
+        mutex_acquire()
         setup_vpm_write()
         mov(vpm, ra8)
         setup_dma_store(nrows=1)
         start_dma_store(ra7)
-    wait_dma_store()
-    mutex_release()
+        wait_dma_store()
+        mutex_release()
     exit()
 
 
