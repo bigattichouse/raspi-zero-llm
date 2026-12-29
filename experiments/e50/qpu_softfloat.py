@@ -24,12 +24,17 @@ SIGN, MANT = 0x80000000, 0x7fffff
 
 
 class Ops:
-    """Emit one ALU instruction per call, keeping the QPU's operand rules."""
+    """Emit ALU instructions keeping the QPU's operand rules. Between begin() and end() the
+    operations are recorded, then emitted in an order that respects every dependency (registers,
+    flags, conditional writes) and avoids reading a register-file value in the instruction right
+    after the one that wrote it, so that a nop is needed only when nothing else is ready (E50j)."""
 
     def __init__(self, g=None, consts=None):
         self.g = g if g is not None else globals()   # the kernel module's names (py-videocore injects them there)
         self.last_w = None    # register-file register written by the previous instruction
         self.consts = consts or {'A': {}, 'B': {}}   # value -> register holding it, per register file
+        self.buf = None
+        self.nops = 0
 
     @staticmethod
     def kind(x):
@@ -45,7 +50,8 @@ class Ops:
     def _note(self, dst):
         self.last_w = dst.name if self.kind(dst) in ('A', 'B') else None
 
-    def __call__(self, name, dst, a, b=None, cond='always', sf=False):
+    def _prep(self, name, a, b):
+        """Operands after the constant-register substitution: (ops, literal index, clash index)."""
         if name in ('shl', 'shr', 'asr') and isinstance(b, int) and 16 <= b <= 31:
             b = b - 32
         ops = [a] if b is None else [a, b]
@@ -58,22 +64,51 @@ class Ops:
                         break
         lits = [i for i, x in enumerate(ops) if self.kind(x) == 'lit']
         assert len(lits) <= 1, (name, ops)
-        if lits:
-            i = lits[0]
+        lit = lits[0] if lits else None
+        clash = None
+        if len(ops) == 2 and lit is None:
+            ka, kb = self.kind(ops[0]), self.kind(ops[1])
+            if (ka == kb and ka in ('A', 'B') and ops[0].name != ops[1].name) or \
+                    ('B' in (ka, kb) and 'imm' in (ka, kb)):
+                clash = 1 if kb in ('A', 'B') else 0
+        return ops, lit, clash
+
+    @staticmethod
+    def _regs(xs):
+        return {x.name for x in xs if not isinstance(x, int) and x.name != 'null'}
+
+    def _info(self, op):
+        """(reads, writes, first-instruction reads, sets flags, reads flags) of a recorded op."""
+        if op[0] == 'alu':
+            _, name, dst, a, b, cond, sf = op
+            ops, lit, clash = self._prep(name, a, b)
+            reads = self._regs(ops)
+            first = set() if lit is not None else (self._regs([ops[clash]]) if clash is not None else reads)
+        else:
+            _, dst, src, cond, sf = op
+            reads = self._regs([src])
+            first = set() if self.kind(src) == 'lit' else reads
+        writes = self._regs([dst])
+        if cond != 'always':
+            reads = reads | writes                # a conditional write keeps the old value
+        return reads, writes, first, sf, cond != 'always'
+
+    def __call__(self, name, dst, a, b=None, cond='always', sf=False):
+        if self.buf is not None:
+            self.buf.append(('alu', name, dst, a, b, cond, sf))
+            return
+        ops, lit, clash = self._prep(name, a, b)
+        if lit is not None:
+            i = lit
             self.g['ldi'](self.g['r3'], ops[i] if ops[i] < 2**31 else ops[i] - 2**32)
             self.last_w = None
             ops[i] = self.g['r3']
-        if len(ops) == 2:
-            ka, kb = self.kind(ops[0]), self.kind(ops[1])
-            clash = (ka == kb and ka in ('A', 'B') and ops[0].name != ops[1].name) or \
-                    ('B' in (ka, kb) and 'imm' in (ka, kb))
-            if clash:
-                assert not lits, (name, ops)
-                j = 1 if kb in ('A', 'B') else 0
-                self.mov(self.g['r3'], ops[j])
-                ops[j] = self.g['r3']
+        if clash is not None:
+            self._mov_now(self.g['r3'], ops[clash])
+            ops[clash] = self.g['r3']
         if self.last_w and any(not isinstance(x, int) and x.name == self.last_w for x in ops):
             self.g['nop']()
+            self.nops += 1
         fn = self.g[name]
         if name == 'imul24':
             fn(dst, *ops, cond=cond)
@@ -83,19 +118,137 @@ class Ops:
             fn(dst, ops[0], ops[1], cond=cond, set_flags=sf)
         self._note(dst)
 
-    def mov(self, dst, src, cond='always', sf=False):
+    def _mov_now(self, dst, src, cond='always', sf=False):
         if self.kind(src) == 'lit':
             self.g['ldi'](dst, src if src < 2**31 else src - 2**32, cond=cond)
             self._note(dst)
             return
         if self.last_w and not isinstance(src, int) and src.name == self.last_w:
             self.g['nop']()
+            self.nops += 1
         self.g['mov'](dst, src, cond=cond, set_flags=sf)
         self._note(dst)
+
+    def mov(self, dst, src, cond='always', sf=False):
+        if self.buf is not None:
+            self.buf.append(('mov', dst, src, cond, sf))
+            return
+        self._mov_now(dst, src, cond, sf)
 
     def test(self, a, b=0):
         """Set the flags from a - b (Z: equal, N: a < b, values under 2^31)."""
         self('isub', self.g['null'], a, b, sf=True)
+
+    def begin(self, pool=None):
+        """pool: scratch registers end() may rename (each to another of the pool), so that two
+        operands of one instruction come from different register files (no move through r3)."""
+        self.buf = []
+        self.pool = list({r.name: r for r in (pool or [])}.values())   # each register once
+
+    def _assign_files(self, ops):
+        pool = {r.name: r for r in self.pool}
+        temps = sorted({x.name for op in ops for x in (op[2:5] if op[0] == 'alu' else op[1:3])
+                        if not isinstance(x, int) and x is not None and x.name in pool})
+        if not temps:
+            return ops
+        cons = []   # (temp, temp or None, file the temp must not be in (when the other is fixed))
+        for op in ops:
+            if op[0] != 'alu' or op[4] is None:
+                continue
+            _, name, dst, a, b, cond, sf = op
+            if name in ('shl', 'shr', 'asr') and isinstance(b, int) and 16 <= b <= 31:
+                b = b - 32
+            xs = [a, b]
+            for i in (0, 1):
+                x, y = xs[i], xs[1 - i]
+                if isinstance(x, int) or x.name not in pool:
+                    continue
+                if isinstance(y, int):
+                    if -16 <= y <= 15:
+                        cons.append((x.name, None, 'B'))          # a small immediate takes the B port
+                    else:
+                        inA, inB = y in self.consts['A'], y in self.consts['B']
+                        if inA != inB:
+                            cons.append((x.name, None, 'A' if inA else 'B'))
+                elif y.name in pool:
+                    if i == 0 and y.name != x.name:
+                        cons.append((x.name, y.name, None))
+                elif self.kind(y) in ('A', 'B'):
+                    cons.append((x.name, None, self.kind(y)))
+        capA = sum(1 for r in self.pool if r.name.startswith('ra'))
+        capB = len(self.pool) - capA
+        side = {t: ('A' if pool[t].name.startswith('ra') else 'B') for t in temps}
+
+        def cost():
+            n = 0
+            for x, y, nf in cons:
+                n += (side[x] == nf) if y is None else (side[x] == side[y])
+            return n
+        best = cost()
+        for _ in range(30):                       # local search: move one temp, or swap an A and a B
+            improved = False
+            for t in temps:
+                other = 'B' if side[t] == 'A' else 'A'
+                if sum(1 for v in side.values() if v == other) < (capB if other == 'B' else capA):
+                    side[t] = other
+                    c = cost()
+                    if c < best:
+                        best, improved = c, True
+                    else:
+                        side[t] = 'B' if other == 'A' else 'A'
+            for t in temps:
+                for u in temps:
+                    if side[t] == 'A' and side[u] == 'B':
+                        side[t], side[u] = 'B', 'A'
+                        c = cost()
+                        if c < best:
+                            best, improved = c, True
+                        else:
+                            side[t], side[u] = 'A', 'B'
+            if not improved:
+                break
+        self.clashes_left = best
+        freeA = [r for r in self.pool if r.name.startswith('ra')]
+        freeB = [r for r in self.pool if r.name.startswith('rb')]
+        ren = {t: (freeA if side[t] == 'A' else freeB).pop(0) for t in temps}
+        assert len({r.name for r in ren.values()}) == len(ren), 'register renaming is not one-to-one'
+
+        def rn(x):
+            return ren.get(x.name, x) if x is not None and not isinstance(x, int) else x
+        out = []
+        for op in ops:
+            if op[0] == 'alu':
+                _, name, dst, a, b, cond, sf = op
+                out.append(('alu', name, rn(dst), rn(a), rn(b), cond, sf))
+            else:
+                _, dst, src, cond, sf = op
+                out.append(('mov', rn(dst), rn(src), cond, sf))
+        return out
+
+    def end(self):
+        ops, self.buf = self.buf, None
+        ops = self._assign_files(ops)
+        info = [self._info(op) for op in ops]
+        n = len(ops)
+        deps = [set() for _ in range(n)]
+        for j in range(n):
+            rj, wj, _, sfj, cj = info[j]
+            for i in range(j):
+                ri, wi, _, sfi, ci = info[i]
+                if (rj & wi) or (wj & ri) or (wj & wi) or (sfi and (cj or sfj)) or (sfj and ci):
+                    deps[j].add(i)
+        done = set()
+        while len(done) < n:
+            ready = [j for j in range(n) if j not in done and deps[j] <= done]
+            pick = next((j for j in ready if self.last_w not in info[j][2]), ready[0])
+            op = ops[pick]
+            if op[0] == 'alu':
+                _, name, dst, a, b, cond, sf = op
+                self(name, dst, a, b, cond, sf)
+            else:
+                _, dst, src, cond, sf = op
+                self._mov_now(dst, src, cond, sf)
+            done.add(pick)
 
 
 def flag_special(o, e, x, mant_src, FLAG, T):
@@ -319,8 +472,12 @@ def test_kernel(asm):
     nop(sig='load tmu0')
     mov(rb5, r4)
     o.last_w = 'rb5'
+    o.begin(pool=[r for r in fm + fa if r.name not in ('r1', 'r2')])
     emit_fmul(o, ra5, rb5, ra6, rb6, fm)
     emit_fadd(o, ra5, rb5, ra7, rb7, fa)
+    o.end()
+    if o.last_w:
+        nop()
     mutex_acquire()
     setup_vpm_write()
     mov(vpm, ra6)

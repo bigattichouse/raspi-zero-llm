@@ -90,6 +90,7 @@ def fused(asm, argmax=False):
     nop(sig='load tmu1')
     mov(ra25, r4)                            # scale[r, b]
     o.last_w = 'ra25'
+    o.begin(pool=[r for r in fm + fa if r.name not in ('r1', 'r2')])
     if SF >= 1:
         emit_fmul(o, ra25, rb25, ra26, rb28, fm, check_inputs=False)  # scale * xd (inputs checked on the ARM)
     if SF >= 2:
@@ -99,6 +100,9 @@ def fused(asm, argmax=False):
     o('bor', ra28, ra28, rb28)
     o('bor', ra28, ra28, ra29)
     o('bor', ra28, ra28, rb29)
+    o.end()
+    if o.last_w:
+        nop()
     isub(ra9, ra9, 1)
     jzc(L.block)
     nop()
