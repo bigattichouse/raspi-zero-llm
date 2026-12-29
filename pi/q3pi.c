@@ -550,6 +550,66 @@ static void rope(float *v, int pos, float base) {
  * models (Qwen3-1.7B changes 2 of 5 answers at 0.6). -1 = not set on the command line. */
 static float g_cull = -1;
 
+/* Cluster scores CS[c] = sum over i of CENT[c][i] * hn[i], in i order, 8 clusters per VFP short-vector
+ * vmla (FPSCR.LEN = 8) over a transposed copy of the centroids (made once). The same sums as the
+ * scalar loop. Returns 0 where the asm path is not built or the shape does not fit. */
+static int dot8_centroids(float *cs, const float *hn) {
+#if defined(__ARM_FEATURE_SIMD32) && !defined(__ARM_NEON) && defined(__ARM_FP) && !defined(__aarch64__)
+    static float *c8;
+    static const float *c8_of;
+    if (NCLU % 8 || D % 2) return 0;
+    if (c8_of != CENT) {
+        free(c8);
+        c8 = malloc((size_t)NCLU * D * sizeof(float));
+        if (!c8) return 0;
+        for (int g = 0; g < NCLU / 8; g++)
+            for (int i = 0; i < D; i++)
+                for (int k = 0; k < 8; k++) c8[((size_t)g * D + i) * 8 + k] = CENT[(size_t)(g * 8 + k) * D + i];
+        c8_of = CENT;
+    }
+    for (int g = 0; g < NCLU / 8; g++) {
+        const float *a = c8 + (size_t)g * D * 8, *h = hn;
+        int n = D;
+        uint32_t old, tmp, zero = 0;
+        float *out = cs + g * 8;
+        __asm__ volatile(
+            "vmov s8, %[z]\n\tvmov s9, %[z]\n\tvmov s10, %[z]\n\tvmov s11, %[z]\n\t"
+            "vmov s12, %[z]\n\tvmov s13, %[z]\n\tvmov s14, %[z]\n\tvmov s15, %[z]\n\t"
+            "vmrs %[old], fpscr\n\t"
+            "bic %[tmp], %[old], #0x370000\n\t"
+            "orr %[tmp], %[tmp], #0x70000\n\t"
+            "vmsr fpscr, %[tmp]\n"
+            "1:\n\t"
+            "vldmia %[a]!, {s16-s31}\n\t"
+            "vldmia %[h]!, {s0-s1}\n\t"
+            "vmla.f32 s8, s16, s0\n\t"
+            "subs %[n], %[n], #2\n\t"
+            "vmla.f32 s8, s24, s1\n\t"
+            "bne 1b\n\t"
+            "vmsr fpscr, %[old]\n\t"
+            "vstmia %[out], {s8-s15}\n\t"
+            : [a] "+r"(a), [h] "+r"(h), [n] "+r"(n), [old] "=&r"(old), [tmp] "=&r"(tmp)
+            : [z] "r"(zero), [out] "r"(out)
+            : "cc", "memory", "s0", "s1", "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15",
+              "s16", "s17", "s18", "s19", "s20", "s21", "s22", "s23",
+              "s24", "s25", "s26", "s27", "s28", "s29", "s30", "s31");
+    }
+    return 1;
+#else
+    (void)cs; (void)hn;
+    return 0;
+#endif
+}
+
+static const float *g_sort_cs;
+static int cmp_cluster(const void *a, const void *b) {
+    int i = *(const int *)a, j = *(const int *)b;
+    float x = g_sort_cs[i], y = g_sort_cs[j];
+    if (x > y) return -1;
+    if (x < y) return 1;
+    return (i > j) - (i < j);
+}
+
 /* Greedy argmax of the LM head for the normed hidden state already quantized in
  * xq, xd (one position). Returns the vocabulary-sorted index. */
 static int lm_argmax(const float *hn, const int8_t *xq, const float *xd) {
@@ -563,23 +623,28 @@ static int lm_argmax(const float *hn, const int8_t *xq, const float *xd) {
         for (int i = 0; i < V; i++) if (LOG[i] > bv) { bv = LOG[i]; best = i; }
     } else {
         int want = (int)(g_cull * V), got = 0;
-        for (int c = 0; c < NCLU; c++) {
-            float s = 0;
-            const float *ce = CENT + (size_t)c * D;
-            for (int i = 0; i < D; i++) s += ce[i] * hn[i];
-            CS[c] = s;
-        }
+        if (!dot8_centroids(CS, hn))
+            for (int c = 0; c < NCLU; c++) {
+                float s = 0;
+                const float *ce = CENT + (size_t)c * D;
+                for (int i = 0; i < D; i++) s += ce[i] * hn[i];
+                CS[c] = s;
+            }
 #ifdef Q3_QPU
         {   /* E50m: the same clusters in the same order, their rows from the QPUs (the same values as
              * matvec_rows), then the same comparisons: the same token as the ARM's culled head */
             static int cr0[4096], cr1[4096];
             static float cs2[4096];
+            static int ord[4096];
             int nsel = 0, got2 = 0;
-            memcpy(cs2, CS, sizeof(float) * NCLU);
-            while (got2 < want) {
-                int c = 0;
-                for (int k = 1; k < NCLU; k++) if (cs2[k] > cs2[c]) c = k;
-                cs2[c] = -INFINITY;
+            (void)cs2;
+            /* the scan below picks the largest score, the lowest index among equal ones: the order
+             * of a sort by (score descending, index ascending) (no NaN, no -inf scores) */
+            for (int k = 0; k < NCLU && NCLU <= 4096; k++) ord[k] = k;
+            g_sort_cs = CS;
+            if (NCLU <= 4096) qsort(ord, (size_t)NCLU, sizeof ord[0], cmp_cluster);
+            for (int k = 0; got2 < want && k < NCLU; k++) {
+                int c = ord[k];
                 cr0[nsel] = CSTART[c]; cr1[nsel] = CSTART[c + 1]; nsel++;
                 got2 += CSTART[c + 1] - CSTART[c];
             }
