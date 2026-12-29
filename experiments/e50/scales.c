@@ -69,6 +69,55 @@ static float run3(const int32_t *S, const float *sf, const float *xd, int R, int
     return y[0];
 }
 
+/* VFP short vectors (FPSCR.LEN = 8, ARM11 / VFPv2): eight rows per pass. Banks of eight:
+ * s0 = x (scalar operand), s8-s15 = the eight row sums, s16-s23 = scales then scale * x,
+ * s24-s31 = block integers then floats. Per block: two loads, eight scalar converts (conversions
+ * are always scalar), one vector vmul (by the scalar x) and one vector vmla (product rounded, then
+ * added: the same two roundings as acc += f * x * i). LEN is restored before returning. */
+#ifndef PLD_AHEAD
+#define PLD_AHEAD "256"   /* bytes: four blocks ahead (the ARM11 has no hardware prefetcher) */
+#endif
+static float run4(const int32_t *S, const float *sf, const float *xd, int R, int nb, float *y) {
+    for (int g = 0; g < R / 16; g++)
+        for (int h = 0; h < 16; h += 8) {
+            const int32_t *s = S + (size_t)g * nb * 16 + h;
+            const float *f = sf + (size_t)g * nb * 16 + h;
+            const float *x = xd;
+            float *yo = y + g * 16 + h;
+            int n = nb;
+            uint32_t old, tmp, zero = 0;
+            __asm__ volatile(
+                "vmov s8, %[z]\n\tvmov s9, %[z]\n\tvmov s10, %[z]\n\tvmov s11, %[z]\n\t"
+                "vmov s12, %[z]\n\tvmov s13, %[z]\n\tvmov s14, %[z]\n\tvmov s15, %[z]\n\t"
+                "vmrs %[old], fpscr\n\t"
+                "bic %[tmp], %[old], #0x370000\n\t"
+                "orr %[tmp], %[tmp], #0x70000\n\t"
+                "vmsr fpscr, %[tmp]\n"
+                "1:\n\t"
+                "pld [%[s], #" PLD_AHEAD "]\n\t"
+                "pld [%[f], #" PLD_AHEAD "]\n\t"
+                "vldmia %[s], {s24-s31}\n\t"
+                "vldmia %[f], {s16-s23}\n\t"
+                "vldmia %[x]!, {s0}\n\t"
+                "add %[s], %[s], #64\n\t"
+                "add %[f], %[f], #64\n\t"
+                "vmul.f32 s16, s16, s0\n\t"
+                "vcvt.f32.s32 s24, s24\n\tvcvt.f32.s32 s25, s25\n\tvcvt.f32.s32 s26, s26\n\tvcvt.f32.s32 s27, s27\n\t"
+                "vcvt.f32.s32 s28, s28\n\tvcvt.f32.s32 s29, s29\n\tvcvt.f32.s32 s30, s30\n\tvcvt.f32.s32 s31, s31\n\t"
+                "subs %[n], %[n], #1\n\t"
+                "vmla.f32 s8, s16, s24\n\t"
+                "bne 1b\n\t"
+                "vmsr fpscr, %[old]\n\t"
+                "vstmia %[y], {s8-s15}\n\t"
+                : [s] "+r"(s), [f] "+r"(f), [x] "+r"(x), [n] "+r"(n), [old] "=&r"(old), [tmp] "=&r"(tmp)
+                : [z] "r"(zero), [y] "r"(yo)
+                : "cc", "memory", "s0", "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15",
+                  "s16", "s17", "s18", "s19", "s20", "s21", "s22", "s23",
+                  "s24", "s25", "s26", "s27", "s28", "s29", "s30", "s31");
+        }
+    return y[0];
+}
+
 int main(int argc, char **argv) {
     int R = 2048, nb = 20;   /* 2048 x 640: 40,960 blocks, 160 KB of integers */
     size_t n = (size_t)R * nb;
@@ -91,6 +140,10 @@ int main(int argc, char **argv) {
     for (int k = 0; k < 20; k++) { double t = now(); sink += run3(S, sf, xd, R, nb, y2); t = now() - t; if (t < best) best = t; }
     printf("cached, 4 rows in registers: %.3f ms (%.1f ns per block) -> %.0f ms per token; outputs %s\n",
            best * 1e3, best / n * 1e9, best / n * 8.4e6 * 1e3, memcmp(y, y2, R * 4) ? "DIFFER" : "identical");
+    best = 1e9; memset(y2, 0, R * 4);
+    for (int k = 0; k < 20; k++) { double t = now(); sink += run4(S, sf, xd, R, nb, y2); t = now() - t; if (t < best) best = t; }
+    printf("cached, VFP vectors LEN=8: %.3f ms (%.1f ns per block) -> %.0f ms per token; outputs %s\n",
+           best * 1e3, best / n * 1e9, best / n * 8.4e6 * 1e3, memcmp(y, y2, R * 4) ? "DIFFER" : "identical");
     if (argc > 1) {
         off_t phys = strtoull(argv[1], 0, 16) & 0x3fffffff;
         int fd = open("/dev/mem", O_RDWR | O_SYNC);
@@ -108,6 +161,10 @@ int main(int argc, char **argv) {
         best = 1e9;
         for (int k = 0; k < 20; k++) { double t = now(); sink += run3(U, sf, xd, R, nb, y2); t = now() - t; if (t < best) best = t; }
         printf("uncached, 4 rows in registers: %.3f ms (%.1f ns per block) -> %.0f ms per token\n",
+               best * 1e3, best / n * 1e9, best / n * 8.4e6 * 1e3);
+        best = 1e9;
+        for (int k = 0; k < 20; k++) { double t = now(); sink += run4(U, sf, xd, R, nb, y2); t = now() - t; if (t < best) best = t; }
+        printf("uncached, VFP vectors LEN=8: %.3f ms (%.1f ns per block) -> %.0f ms per token\n",
                best * 1e3, best / n * 1e9, best / n * 8.4e6 * 1e3);
     }
     return 0;

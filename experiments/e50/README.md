@@ -75,9 +75,21 @@ Per token, the QPU side is now about 0.1 s for the 18 layers plus about 0.12 s f
 | + four rows per pass, sums in registers (same additions, same order) | **43** | **0.36 s** |
 | The same, integers read from the uncached GPU buffer | 57 | 0.48 s |
 
-The estimate before measuring was 0.1 to 0.2 s. gcc kept the 16 sums in memory, and the in-order ARM11 waits on the VFP's latency (about 8 cycles) at each step. The VFP's issue limit is about 8 to 10 cycles per block, so 43 is not the floor.
+The estimate before measuring was 0.1 to 0.2 s. gcc kept the 16 sums in memory, and the in-order ARM11 waits on the VFP's latency (about 8 cycles) at each step.
 
-**Per token now:** QPU about 0.22 s, ARM about 0.36 to 0.48 s, partly overlapped: about 0.5 to 0.7 s (1.4 to 2 tok/s), against 1.54 s (0.65 tok/s) on the ARM alone.
+**VFP short vectors** (`run4` in `scales.c`): `FPSCR.LEN = 8`, so one `vmul` (by the scalar x) and one `vmla` handle eight rows. The integers are converted with eight scalar `vcvt`s (conversions are never vector operations). LEN is set back to 1 before returning. **Outputs identical.**
+
+| Version | Cached | Uncached GPU buffer |
+| --- | --- | --- |
+| Four rows in registers (above) | 43 ns, 0.36 s/token | 57 ns, 0.48 s |
+| VFP vectors, LEN = 8 | **31 ns, 0.26 s/token** | 42 ns, 0.36 s |
+| + `pld` 128 to 512 bytes ahead | 34 to 37 ns (not better) | **35 ns, 0.30 s** |
+
+**The floor is the ARM's memory read.** `rdbw.c`: 232 MB/s with `ldm`, **375 MB/s** with `pld`, whatever the distance. The scale step reads 8 bytes per block (int32 + fp32 scale), 67 MB per token: at least 0.18 s. The ARM alone reads 34 bytes per block, so the GPU path already reads about 4x fewer bytes on the ARM side. Going lower means reading fewer bytes, not faster VFP code.
+
+**QPU floats are not correctly rounded** (`fmul_test.py`, 1,024 values per range): `fmul` differs from IEEE in about half the cases, and `fadd` in 35 to 48 %, always by 1 ulp (truncation, apparently). `itof` of block integers (|n| < 2^22) is exact. So moving the scale work to the QPUs exactly means IEEE round-to-nearest-even multiply and add emulated with integer operations (`mul24` on 12-bit mantissa halves, `clz`, shifts). About 80 operations per block per lane: 8.4 M blocks / (16 lanes x 12 QPUs) x 80 is about 3.5 M cycles, **about 14 ms per token at 250 MHz**. The ARM would read one float per row instead of 67 MB. Any denormal, infinity or NaN would set a flag, and the ARM would redo that row.
+
+**Per token now (estimate):** QPU about 0.22 s; ARM scale work 0.30 s with VFP vectors (from the uncached buffer), partly overlapped: about 0.35 to 0.5 s (2 to 2.8 tok/s), against 1.54 s (0.65 tok/s) on the ARM alone. With the scale work on the QPUs (soft float): about 0.25 s (about 4 tok/s), still exact.
 
 ## What it means
 
