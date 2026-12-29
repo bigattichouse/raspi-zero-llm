@@ -37,7 +37,7 @@ typedef struct {
 
 static int qpu_mb = -1, qpu_memfd = -1, qpu_cma = -1;
 static volatile uint32_t *qpu_v3d;
-static gbuf_t qpu_code, qpu_code_am, qpu_code_gl, qpu_x;
+static gbuf_t qpu_code, qpu_code_am, qpu_code_gl, qpu_code_glam, qpu_x;
 static qpu_mat_t qpu_mats[512];
 static int qpu_nmats;
 static size_t qpu_bytes;
@@ -138,6 +138,7 @@ static void qpu_shutdown(void) {
     gbuf_free(&qpu_code);
     gbuf_free(&qpu_code_am);
     gbuf_free(&qpu_code_gl);
+    gbuf_free(&qpu_code_glam);
     if (qpu_mb >= 0) { qpu_mbox(MB_ENABLE_QPU, 1, 0, 0, 0); close(qpu_mb); qpu_mb = -1; }
 }
 static void qpu_on_signal(int s) { qpu_shutdown(); signal(s, SIG_DFL); raise(s); }
@@ -160,7 +161,7 @@ static int qpu_init(int kmax) {
     qpu_v3d[0xe2c / 4] = 0;               /* DBQITE: QPU interrupts off, the firmware must not see them */
     qpu_v3d[0xe30 / 4] = 0xffffffffu;     /* DBQITC */
     if (!gbuf_alloc(&qpu_code, sizeof Q3QPU_CODE) || !gbuf_alloc(&qpu_code_am, sizeof Q3QPU_CODE_ARGMAX) ||
-        !gbuf_alloc(&qpu_code_gl, sizeof Q3QPU_CODE_GLIST) ||
+        !gbuf_alloc(&qpu_code_gl, sizeof Q3QPU_CODE_GLIST) || !gbuf_alloc(&qpu_code_glam, sizeof Q3QPU_CODE_GLAM) ||
         !gbuf_alloc(&qpu_x, (size_t)(kmax / 32) * 34 * 4)) {
         fprintf(stderr, "q3qpu: no GPU memory for the kernel\n");
         return 0;
@@ -168,6 +169,7 @@ static int qpu_init(int kmax) {
     memcpy(qpu_code.arm, Q3QPU_CODE, sizeof Q3QPU_CODE);
     memcpy(qpu_code_am.arm, Q3QPU_CODE_ARGMAX, sizeof Q3QPU_CODE_ARGMAX);
     memcpy(qpu_code_gl.arm, Q3QPU_CODE_GLIST, sizeof Q3QPU_CODE_GLIST);
+    memcpy(qpu_code_glam.arm, Q3QPU_CODE_GLAM, sizeof Q3QPU_CODE_GLAM);
     return 1;
 }
 
@@ -577,6 +579,75 @@ static void qpu_reserve(int R, int K) {
         (qpu_npre && qpu_pre[qpu_npre - 1].size == 0)) return;      /* stopped at the first failure */
     if (!gbuf_alloc(&qpu_pre[qpu_npre], qpu_part_bytes(R, K))) qpu_pre[qpu_npre].size = 0;
     qpu_npre++;
+}
+
+/* The culled head's argmax without reading the logits back (E51j): the groups the ranges touch, each
+ * with a mask of the rows inside the ranges. The answer must be q3pi's: its loop takes the first
+ * maximum in cluster order, so this returns 0 (the caller reads the logits and runs that loop) unless
+ * the maximum is unique: one lane at the top key and no tie inside it. Also 0 if a row was flagged. */
+static int qpu_argmax_lists(const qmat_t *W, const int *r0, const int *r1, int n,
+                            const int8_t *xq, const float *xd, int *best) {
+    qpu_mat_t *m = qpu_find(W);
+    if (!m || m->nmem > 1) return 0;
+    int covered = 0;
+    for (qpu_mat_t *p = m; p < qpu_mats + qpu_nmats && p->p == W->p && p->r0 == covered; p++) covered += p->rows;
+    if (covered != W->rows) return 0;
+    static uint16_t gm[1 << 15];
+    int G = W->rows / 16;
+    if (G > (int)(sizeof gm / sizeof gm[0])) return 0;
+    double ta = qpu_now();
+    if (!qpu_put_x(xq, xd, m->cols / 32)) return 0;
+    memset(gm, 0, (size_t)G * 2);
+    for (int i = 0; i < n; i++) {
+        int a = r0[i], b = r1[i];
+        while (a < b) {
+            int g = a / 16, e = (g + 1) * 16 < b ? (g + 1) * 16 : b;
+            gm[g] |= (uint16_t)(((1u << (e - g * 16)) - 1) & ~((1u << (a - g * 16)) - 1));
+            a = e;
+        }
+    }
+    double tb = qpu_now(), trun = 0, tread = 0;
+    int K = m->cols, nb = K / 32;
+    int32_t bk = INT32_MIN;
+    int br = -1, ntop = 0, tie = 0;
+    for (; m < qpu_mats + qpu_nmats && m->p == W->p; m++) {
+        int g0 = m->r0 / 16, groups = m->rows / 16, cnt = 0;
+        static uint32_t tmp[1 << 15];
+        for (int g = 0; g < groups; g++) if (gm[g0 + g]) tmp[cnt++] = (uint32_t)g | (uint32_t)gm[g0 + g] << 16;
+        if (!cnt) continue;
+        memcpy(m->g.arm + m->off_list, tmp, (size_t)cnt * 4);
+        int nth = cnt < QPU_N ? cnt : QPU_N, start = 0;
+        uint32_t *u = (uint32_t *)(m->g.arm + m->off_unif_gl);
+        for (int q = 0; q < nth; q++) {
+            int c = cnt / nth + (q < cnt % nth);
+            uint32_t v[16] = {0, (uint32_t)c, m->g.bus, m->g.bus + (uint32_t)m->off_am + q * 192u, 16u * K, qpu_x.bus,
+                              (uint32_t)nb, m->g.bus + (uint32_t)m->off_f, (uint32_t)nb * 64,
+                              m->g.bus + (uint32_t)m->off_list + (uint32_t)start * 4u, 0};
+            memcpy(u + q * 16, v, sizeof v);
+            start += c;
+        }
+        double t1 = qpu_now();
+        qpu_run_n(m, qpu_code_glam.bus, m->off_unif_gl, nth);
+        double t2 = qpu_now();
+        uint32_t res[12 * 48];
+        memcpy(res, m->g.arm + m->off_am, (size_t)nth * 192);
+        for (int q = 0; q < nth; q++)
+            for (int l = 0; l < 16; l++) {
+                int32_t k = (int32_t)res[q * 48 + l];
+                uint32_t rw = res[q * 48 + 16 + l];
+                if (res[q * 48 + 32 + l]) return 0;   /* a flagged row */
+                if (rw == 0xffffffffu) continue;       /* no row of a chosen cluster in this lane */
+                int row = (int)(rw & 0x3fffffffu) + m->r0;
+                if (k > bk) { bk = k; br = row; ntop = 1; tie = (rw >> 30) & 1; }
+                else if (k == bk) ntop++;
+            }
+        trun += t2 - t1; tread += qpu_now() - t2;
+    }
+    qpu_t_prep += tb - ta; qpu_t_run += trun; qpu_t_read += tread;
+    qpu_calls++;
+    if (br < 0 || ntop != 1 || tie) return 0;           /* not unique: q3pi's loop decides */
+    *best = br;
+    return 1;
 }
 
 /* Every matrix of the model, layers first, then the LM head, until GPU memory runs out. */

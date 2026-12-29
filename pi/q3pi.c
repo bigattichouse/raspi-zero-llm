@@ -648,6 +648,8 @@ static int lm_argmax(const float *hn, const int8_t *xq, const float *xd) {
                 cr0[nsel] = CSTART[c]; cr1[nsel] = CSTART[c + 1]; nsel++;
                 got2 += CSTART[c + 1] - CSTART[c];
             }
+            if (NCLU <= 4096 && !getenv("Q3QPU_NOGLAM") && qpu_argmax_lists(&LMH, cr0, cr1, nsel, xq, xd, &best))
+                return best;   /* E51j: a unique maximum, found on the QPUs */
             if (NCLU <= 4096 && qpu_rows_lists(LOG, &LMH, cr0, cr1, nsel, xq, xd, matvec_rows)) {
                 for (int k = 0; k < nsel; k++)
                     for (int i = cr0[k]; i < cr1[k]; i++) if (LOG[i] > bv) { bv = LOG[i]; best = i; }

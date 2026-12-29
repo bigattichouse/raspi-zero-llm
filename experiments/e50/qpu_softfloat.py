@@ -563,7 +563,7 @@ def temps():
 
 
 CONST_B = [0x80000000, MANT, 0x800000, 0xfff, 0xffffff, 0x7fffffff, 255, 127, 31]
-CONST_A = [MANT, 0x800000, 0xfff, 255, 0x80000000]
+CONST_A = [MANT, 0x800000, 255, 0x80000000]   # (0xfff in A cost nothing to drop: ra31 is free for the kernel)
 
 
 def load_consts(g, regs_a, regs_b):

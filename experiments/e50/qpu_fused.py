@@ -37,9 +37,12 @@ def fused(asm, argmax=False, glist=False):
     glist=True (the culled LM head, E50m): the groups come from a list in memory (one word each, the
     group number); each group's 16 outputs and flags go to its own slot. Uniforms then mean: -, groups,
     weight base, output base, bytes per weight group, x stream, blocks, scale base, bytes per scale
-    group, list address, -."""
-    assert not (argmax and glist)
-    consts = load_consts(globals(), [ra0, ra23, ra24, ra30, ra31],
+    group, list address, -.
+    argmax + glist (the culled LM head without reading logits back, E51j): the list word is the group
+    number | (16-bit lane mask << 16); masked lanes take part as the smallest key; an exact tie with a
+    lane's best sets bit 30 of its best row (the host then falls back to reading the logits).
+    ra31 holds the list word (it is not a constant register any more)."""
+    consts = load_consts(globals(), [ra0, ra23, ra24, ra30],
                          [rb0, rb5, rb6, rb7, rb8, rb9, rb23, rb24, rb30])
     o = Ops(globals(), consts)
     fm, fa = fast_temps(globals())
@@ -61,29 +64,37 @@ def fused(asm, argmax=False, glist=False):
     ldi(rb1, 64)
     if glist:
         mov(rb31, r1)                              # 4 * lane
-        mov(ra8, ra2)                              # scale base (+ 4 * lane, set above)
-        isub(ra8, ra8, r1, set_flags=False)        # back to the base
-    if argmax:
+        isub(ra8, ra2, r1, set_flags=False)        # scale base (ra2 has + 4 * lane). Not mov then isub:
+                                                   # ra8 read right after its write is undefined (E51j bug)
+    if argmax and not glist:
         mov(r1, element_number)
         iadd(ra7, r1, uniform, set_flags=False)   # this lane's first row
         mov(rb31, uniform)                         # rows to this QPU's next group
+    if argmax:
         ldi(rb10, -2**31)                          # best key (below every float's key)
         ldi(rb11, -1)                              # its row
-        mov(ra8, 0)                                # the flags of all rows
+        mov(ra4 if glist else ra8, 0)              # the flags of all rows
     L.group
     if glist:                                      # the next group from the list (TMU0 is idle here)
         mov(tmu0_s, ra7)
         nop(sig='load tmu0')
-        mov(r2, r4)                                # the group number (the same in every lane)
-        iadd(ra7, ra7, 4, set_flags=False)
+        if argmax:
+            mov(ra31, r4)                          # group | lane mask << 16 (the same in every lane)
+            iadd(ra7, ra7, 4, set_flags=False)
+            shl(r2, ra31, -16, set_flags=False)    # (shift amounts use the low 5 bits: -16 = 16)
+            shr(r2, r2, -16, set_flags=False)      # the group number
+        else:
+            mov(r2, r4)                            # the group number (the same in every lane)
+            iadd(ra7, ra7, 4, set_flags=False)
         imul24(r1, r2, rb4)                        # * bytes per weight group
         iadd(r1, r1, rb2, set_flags=False)
         iadd(r0, r1, rb31, set_flags=False)        # this lane's weights
         imul24(r1, r2, rb3)                        # * bytes per scale group
         iadd(r1, r1, ra8, set_flags=False)
         iadd(ra2, r1, rb31, set_flags=False)       # this lane's scales
-        shl(r1, r2, 7, set_flags=False)            # * 128: the group's output slot
-        iadd(rb10, r1, ra3, set_flags=False)
+        if not argmax:                             # (argmax: rb10 is the best key)
+            shl(r1, r2, 7, set_flags=False)        # * 128: the group's output slot
+            iadd(rb10, r1, ra3, set_flags=False)
     mov(uniforms_address, ra5)
     for _ in range(INFLIGHT):
         mov(tmu0_s, r0)
@@ -144,7 +155,31 @@ def fused(asm, argmax=False, glist=False):
             isub(r0, r0, rb1, set_flags=False)
         iadd(r0, r0, rb2, set_flags=False)
         iadd(ra2, ra2, rb3, set_flags=False)
-    if argmax:
+    if argmax and glist:
+        o.last_w = None
+        o.mov(r1, rb27)
+        o.test(r1, 0x80000000)
+        o.mov(r1, 0, cond='zs')
+        o('asr', r2, r1, 31)
+        o('band', r2, r2, 0x7fffffff)
+        o('bxor', r1, r1, r2)                   # the key
+        o('shr', r2, ra31, 16)
+        o('shr', r2, r2, element_number)
+        o('band', r2, r2, 1)                    # this lane's row is in a chosen cluster
+        o.test(r2, 0)
+        o.mov(r1, 0x80000000, cond='zs')        # masked: the smallest key
+        o.test(r1, rb10)                        # Z: an exact tie with this lane's best
+        o('bor', rb11, rb11, 0x40000000, cond='zs')
+        o('shl', r2, ra31, 16)
+        o('shr', r2, r2, 12)                    # group * 16
+        o('iadd', r2, r2, element_number)       # this lane's row
+        o('imax', r3, rb10, r1)
+        o.test(r3, rb10)                        # Z clear: a larger key (clears the tie bit)
+        o.mov(rb11, r2, cond='zc')
+        o.mov(rb10, r3)
+        o.mov(r1, ra28)
+        o('bor', ra4, ra4, r1)
+    elif argmax:
         # float order as integers: key = u ^ ((u >> 31) & 0x7fffffff), with -0 as +0 (they compare equal)
         o.last_w = None
         o.mov(r1, rb27)
@@ -186,7 +221,7 @@ def fused(asm, argmax=False, glist=False):
         setup_vpm_write()
         mov(vpm, rb10)
         mov(vpm, rb11)
-        mov(vpm, ra8)
+        mov(vpm, ra4 if glist else ra8)
         setup_dma_store(nrows=3)
         start_dma_store(ra3)
         wait_dma_store()
