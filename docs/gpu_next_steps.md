@@ -76,6 +76,21 @@ A third kernel (`fused(glist=True)`, 397 instructions) takes its 16-row groups f
 - ZynqGPT-885K (ternary core, hashed n-gram table read at 704 bytes per token) on the Pi Zero's CPU: a separate test of capability per byte.
 - Whether the cut-down firmware (`gpu_mem=16`) still runs QPU programs, now that the memory comes from CMA. It would give Linux 48 MB more. Test carefully: a bad boot setting needs the SD card in the PC (`pi/restore_gpu64.sh`).
 
+## Levers left (as of 2026-12-29, at 3.30 tok/s exact)
+
+Exact (tokens identical):
+
+1. **A multi-position kernel + speculative decoding.** Read the weights once for 2 to 4 positions. Faster prompts (now about 3.5 tok/s: estimate 2x to 3x), and exact draft-and-verify with prompt lookup (the continuation of an earlier matching n-gram, no draft model). The CPU build could not use it (compute-bound); the GPU build is bandwidth-bound. Estimate 1.3x to 2x on decode, depending on how repetitive the text is.
+2. **Bulk VPM DMA instead of texture-unit reads.** The QPUs stream at 1.1 to 1.5 GB/s; the LPDDR2 peak is about 3.6 GB/s. A small bandwidth test first, then decide.
+3. **The ARM's ~60 ms per token in VFP short vectors** (attention dot products, norms, quantization), keeping each value's operation order: 20 to 30 ms.
+4. **Tensor parallelism across two Pi Zeros** (TPI-LLM's star all-reduce, [how_others_do_it.md](how_others_do_it.md)). Perhaps 1.3x to 1.5x, and a model too large for one board (Qwen3-0.6B) would fit on two. Needs a second Zero.
+5. Overlap of ARM and QPU work, and lossless compression of the weights: probably small; tiny tests only.
+
+Lossy (after the exact ones; KL and task checks):
+
+6. **4-bit weights where they are tolerated, with AWQ scaling** (TinyChatEngine) and the nibble-interleaved layout for the QPU unpack. First a KL test on x86 (`q3lm`): plain Q4, AWQ Q4, and a mixed 4/8 plan from the per-matrix tolerances already measured. Up to about 1.5x on the converted matrices.
+7. **Make culling pay** (E50m): about 3.7 to 3.9 tok/s.
+
 ## Deferred: clocks and the OS image (noted 2026-12-29)
 
 **Clocks (deferred: no extra heat for now).** The Pi Zero runs at stock: ARM 1,000 MHz, GPU core 400 MHz, V3D (the QPUs) 300 MHz, SDRAM 450 MHz (`vcgencmd`); 39 °C idle, 53 °C under the GPU build, never throttled. The GPU build is mostly bound by memory bandwidth, so `sdram_freq`, `core_freq` and `v3d_freq` in `config.txt` are the largest untried lever. Overclocking changes speed only, so the tokens must stay identical, and the exactness tests would confirm that. If it is tried later, raise one clock at a time (e.g. `sdram_freq=500` first), and check temperature, `vcgencmd get_throttled` and identical tokens at each step. It is a boot-config change: keep `pi/restore_gpu64.sh` (SD card in the PC) ready.

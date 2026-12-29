@@ -106,6 +106,27 @@ Andrew Holme's GPU_FFT (in the Raspberry Pi's `hello_fft`) runs FFTs on the Vide
 
 For this project: a ternary core needs only additions (good for the AVRs and the QPUs) and would fit the ARM11's caches. 704 bytes per token from a table is cheap even from an SD card (E24b's streaming failed because the whole model was read every token). The limit is quality: it is about 300x smaller than Gemma 3 270M. It would be a separate test of capability per byte, not a speedup for the current models.
 
+### TPI-LLM: tensor parallelism across edge devices
+
+Li, Feng, Guizani and Yu, "TPI-LLM: Serving 70B-scale LLMs Efficiently on Low-resource Edge Devices" (2024, [arXiv 2410.00531](https://huggingface.co/papers/2410.00531); abstract and summary read on 2026-12-29, not yet tested here). A 70B model on several CPU-only laptops and phones (4 to 16 GB RAM), exact fp32 output: 3.1 GB per device on 8 devices, 26.1 s per token for Llama 2-70B.
+
+- **Tensor parallelism with a star all-reduce.** On edge networks link latency, not bandwidth, sets the cost, so the workers talk straight to a master: 8 link latencies per all-reduce instead of 56 for a ring.
+- **A sliding-window memory scheduler.** A daemon thread loads the next layers' weights from disk while the current ones compute (our E47a readahead).
+
+For this project: split every matrix's rows across **two Pi Zeros**, each streaming half the weights on its own QPUs (exact). Per token the QPU time (~240 ms) roughly halves, against two all-reduces per layer over USB networking (perhaps 1 ms each, 36 to 70 ms per token): perhaps 1.3x to 1.5x. More important, a model too large for one Zero fits on two (Qwen3-0.6B, 639 MB, about 320 MB each). Needs a second board. The sliding window helps only when weights stream from storage, and the SD card is too slow for that (E24b).
+
+### Pocket LLM for Android
+
+[local-llms-on-android](https://github.com/dineshsoudagar/local-llms-on-android) (dineshsoudagar; README read on 2026-12-29): an Android app for offline chat over ONNX Runtime (Qwen2.5, Qwen3 in Q4F16) and LiteRT (Gemma 4, Qwen3, DeepSeek R1 Distill), with GPU / NPU acceleration where available. No speeds published. It picks the document passages that fit the context with BM25, as planned in E31. Nothing for our kernels.
+
+### TinyChatEngine: AWQ, SmoothQuant and SIMD-friendly 4-bit layouts
+
+[TinyChatEngine](https://github.com/mit-han-lab/TinyChatEngine) (MIT Han Lab, MIT; README read on 2026-12-29, not yet tested here): a from-scratch C/C++ engine for x86, ARM (Apple M1/M2, Raspberry Pi 4 with 8 GB) and CUDA, with INT4, INT8 and FP32 weights.
+
+- **AWQ** (activation-aware weight quantization): protects the salient weight channels, found from activation magnitudes, by scaling them before rounding to 4 bits. Our plain 4-bit results had large KL (NF4: 0.158), and AWQ is the known fix. On the GPU build, which is bandwidth-bound, half the bytes should approach 1.5x on the matrices converted.
+- **SmoothQuant**: moves activation outliers into the weights by a mathematically equal rescaling. It could lower the KL of our int8 activations; a smaller lever, since activations are already a small part of the error budget.
+- **Weight layouts per instruction set** (QM_ARM for 128-bit SIMD, QM_x86 for 256-bit): low and high 4-bit halves interleaved so one AND and one shift unpack a whole register. On the QPU: `and 0x0f0f0f0f`, `shr 4`, then the 8a to 8d byte unpack the int8 kernel already uses.
+
 ### CMSIS-NN: int8 kernels for Cortex-M without a vector unit
 
 [CMSIS-NN](https://github.com/ARM-software/CMSIS-NN) by Arm (Apache-2.0) runs int8 networks on Cortex-M4/M7 cores, which have only the 32-bit "DSP" SIMD instructions of ARMv6/ARMv7E-M. Its inner loops read four int8 values as one word, widen them with `SXTB16` (bytes 0 and 2, then 1 and 3 with a rotate) and multiply-accumulate two int16 pairs at once with `SMLAD`.
