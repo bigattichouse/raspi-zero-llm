@@ -351,12 +351,23 @@ static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t 
         y[r - r0] = acc;
     }
 }
-static void matvec(float *y, const qmat_t *W, const int8_t *xq, const float *xd) { matvec_rows(y, W, 0, W->rows, xq, xd); }
+#ifdef Q3_QPU
+#include "q3qpu.h"
+#endif
+static void matvec(float *y, const qmat_t *W, const int8_t *xq, const float *xd) {
+#ifdef Q3_QPU
+    if (qpu_matvec(y, W, xq, xd, matvec_rows)) return;
+#endif
+    matvec_rows(y, W, 0, W->rows, xq, xd);
+}
 
 /* Y[t][r] for n positions: each weight row is read once and used for all n
  * activation vectors (xq[t] has W->cols values, xd[t] W->cols/32 scales). The
  * arithmetic for each (t, r) is the same as matvec_rows, so results are identical. */
 static void matmul_n(float *Y, const qmat_t *W, const int8_t *xq, const float *xd, int n) {
+#ifdef Q3_QPU
+    if (n == 1 && qpu_matvec(Y, W, xq, xd, matvec_rows)) return;   /* bit-identical to the ARM (E50) */
+#endif
     int nb = W->cols / 32, rows = W->rows, r0 = 0;
 #ifdef MATVEC_TWO_ROWS
     /* ARMv6: two rows per pass, as in matvec_rows; same order per (t, r) (E48). */
@@ -650,6 +661,9 @@ int main(int argc, char **argv) {
     if (NCLU == 0) g_cull = 0;   /* no vocabulary clusters in the file: full LM head */
     math_init();
     state_alloc();
+#ifdef Q3_QPU
+    if (qpu_init(FF > QD ? (FF > D ? FF : D) : (QD > D ? QD : D))) qpu_load_model();
+#endif
     model_save(&mt);
     fprintf(stderr, "loaded %s: %s D=%d layers=%d V=%d in %.2f s%s\n", argv[1], GEMMA ? "gemma3" : NOQKN ? "llama" : "qwen3", D, NL, V,
             now() - t0, draftp ? " (with draft)" : "");
@@ -713,6 +727,9 @@ int main(int argc, char **argv) {
     fprintf(stderr, "prompts %d: prompt %.1f tok/s, decode %.2f tok/s (%.1f ms/token), cull %.2f",
             np, npre / tp, ndec / td, 1000.0 * td / (ndec ? ndec : 1), g_cull);
     if (draftp) fprintf(stderr, ", draft k=%d accepted %.2f per step", kdraft, nsteps ? (double)nacc / nsteps : 0);
+#ifdef Q3_QPU
+    fprintf(stderr, ", QPU calls %ld, rows redone on the ARM %ld", qpu_calls, qpu_flagged);
+#endif
     fprintf(stderr, "\n");
     return 0;
 }

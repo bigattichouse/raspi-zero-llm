@@ -115,6 +115,24 @@ Speed (12 QPUs, direct launch):
 
 **Per token (estimate, exact):** layers about 7.2 ms each (0.13 s for 18), full LM head about 0.16 s, the ARM's other work about 0.04 s: **about 0.33 s, about 3 tok/s**, against 1.54 s (0.65 tok/s). The ARM reads one float per row, not 67 MB.
 
+### In q3pi (E50f, `pi/q3qpu.h`, `pi/q3qpu_code.h`, `make_qpu_header.py`)
+
+`q3pi.c` built with `-DQ3_QPU` (ARMv6 flags as before) includes `q3qpu.h`, a C host with no Python:
+
+- GPU memory through the firmware mailbox (`/dev/vcio`: `mem_alloc` with the uncached alias 0xC, `mem_lock`, mapped through `/dev/mem`), freed on every exit path. The firmware does not free it when the process ends.
+- Each matrix copied once at load: weights interleaved for the kernel (w ^ 0x80 = w + 128), scales converted with q3pi's own `h2f` to fp32. A matrix that does not fit, or has a non-finite scale, stays on the ARM.
+- Launch through the V3D registers; `matmul_n` (one position) and `matvec` call the QPUs first. Rows flagged by the kernel are recomputed with `matvec_rows`. A non-normal `xd` sends the whole call to the ARM.
+- The kernel comes from `qpu_fused.py`, assembled on the PC into `q3qpu_code.h` (`make_qpu_header.py`).
+- Trap: `<sys/ioctl.h>` defines `CSTART` (the terminal's ^Q), which is also a q3pi variable: `#undef` after the include.
+
+| Test (Pi Zero W, Gemma 3 270M, `--cull 0`, 2 prompts x 16 tokens) | Result |
+| --- | --- |
+| `gpu_mem=64`: 49 of 127 matrices in GPU memory (42.4 MB), LM head on the ARM | **tokens identical** to the ARM build; 3,528 QPU calls, 0 rows redone on the ARM |
+| Speed | 0.76 tok/s against 0.67 for the ARM build in the same run (1,496 ms/token) |
+| `gpu_mem=368`, for the whole model (302 MB) | **the Pi did not boot** (no USB gadget after 9 minutes). Restore from `config.txt.gpu64` on the SD card |
+
+The whole model needs about 302 MB of GPU memory (268 MB of weights, 34 MB of fp32 scales). Ways to need less: fp16 scales decoded on the QPU (exact; saves 25 MB); a CMA pool through the Linux `vcsm-cma` driver instead of `gpu_mem`; or the LM head (168 MB) on the ARM with culling, the layers (about 115 MB) on the QPUs.
+
 ## What it means
 
 - **The GPU works on this OS** with the KMS driver off. It roughly matches Idein's published figure for the chip.
@@ -130,7 +148,7 @@ Speed (12 QPUs, direct launch):
 
 ## Resume here (state on 2026-12-29)
 
-**Done:** E50a (QPU compute works), E50b (bandwidth 1.0 to 1.2 GB/s), E50c (exact int8 kernel at the bandwidth ceiling), E50d (direct launch; ARM scale step measured), **E50e (the whole matrix-vector product on the QPUs, bit-identical, 2048x640 in 1.46 ms)**. **Next:** the q3pi integration (C host, weights and fp32 scales in GPU memory, tokens checked as identical), then fewer instructions in the loop (459, under the cache's ~512). The table below is the estimate from before E50d.
+**Done:** E50a (QPU compute works), E50b (bandwidth 1.0 to 1.2 GB/s), E50c (exact int8 kernel at the bandwidth ceiling), E50d (direct launch; ARM scale step measured), **E50e (the whole matrix-vector product on the QPUs, bit-identical, 2048x640 in 1.46 ms)**. **E50f:** the q3pi integration works, tokens identical with 49 of 127 matrices on the QPUs. **The Pi is down:** `gpu_mem=368` did not boot. Restore `config.txt` from `config.txt.gpu64` on the SD card (that file is the GPU mode with `gpu_mem=64`). **Next:** fit the model in less GPU memory (see E50f), then fewer instructions in the loop (459, under the cache's ~512). The table below is the estimate from before E50d.
 
 Per token on Gemma (18 layers x 7 matrices + the LM head = 127 launches), from the E50c numbers:
 

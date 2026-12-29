@@ -83,6 +83,15 @@ The problem it solves is ours in a different form: a large job (a frame) on a CP
 
 Andrew Holme's GPU_FFT (in the Raspberry Pi's `hello_fft`) runs FFTs on the VideoCore IV QPUs. Besides the firmware mailbox, it can start programs by writing the V3D user-program registers (`SRQUA`, `SRQPC`) and polling the completed count in `SRQCS`, after turning off the QPU interrupts to the firmware and clearing the caches. E50d uses the same sequence: an empty launch went from 1.3 ms (mailbox) to 91 to 241 us, and a 2048x640 int8 matrix from 2.6 ms to 1.1 ms.
 
+### Demiurge: a 35B mixture-of-experts on a CPU with the weights on the SSD
+
+[Demiurge](https://github.com/Aero-by-AI/demiurge) (Aero-by-AI, MIT) runs Qwen4-35B-A3B (Q8_0 GGUF, about 48 GB) on AVX2 desktops and notebooks: about 24 tok/s on a Ryzen AI Max, 7.5 tok/s on an i5 notebook with 7.6 GB. Desktop hardware, not a potato, but four of its ideas apply here (from its README, 2026-12-29; not yet tested here):
+
+- **Bit-identical to the reference, proved.** "Every product of a row is exact in a double, so the vector sum can be proved equal to the strict order of the reference"; checked as "63,326,236 values, 0 different". The same goal as E50e's integer-built IEEE floats.
+- **The whole vocabulary in 2 bits** (`SmallOutput.h`): the best token "without reading the whole output matrix". The README does not say whether the result is guaranteed identical. For q3pi the LM head is 168 MB of 268 on Gemma; a 2-bit candidate pass with exact rescoring would be a bounded form of our cluster culling.
+- **Only the experts the router asks for, read once from the SSD.** For mixture-of-experts models only; E24b showed dense streaming from an SD card is 49x slower.
+- **Prefix reuse** (`Reading.h`): text already read is kept on disk, compressed, and a new question that starts the same way goes on from it.
+
 ### CMSIS-NN: int8 kernels for Cortex-M without a vector unit
 
 [CMSIS-NN](https://github.com/ARM-software/CMSIS-NN) by Arm (Apache-2.0) runs int8 networks on Cortex-M4/M7 cores, which have only the 32-bit "DSP" SIMD instructions of ARMv6/ARMv7E-M. Its inner loops read four int8 values as one word, widen them with `SXTB16` (bytes 0 and 2, then 1 and 3 with a rotate) and multiply-accumulate two int16 pairs at once with `SMLAD`.
