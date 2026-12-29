@@ -30,13 +30,13 @@ The scales are stored as fp32 (4 bytes per 32 weights). As fp16 (2 bytes) the mo
 - Layout: two blocks' scales in one 32-bit word per lane (the texture unit reads whole words), one TMU1 request per two blocks.
 - Prediction: 2 % to 5 % faster (fewer bytes, but the loop grows by about 8 instructions, close to the instruction cache's limit); the whole head fits on every run.
 
-### E50i: read back less (exact)
+### E50i: read back less: **done (argmax on the QPUs)**
 
-Each token reads 262,144 floats and 262,144 flags (2 MB) from uncached memory: about 25 ms.
+Measured first (`perf`, GPU build): the ARM's own work is about 64 ms per token (`step_multi` 6 %, the argmax 2 %), the QPUs about 274 ms, the read-back about 30 ms. At about 302 MB per token the QPUs stream at about 1.2 GB/s, so they are mostly bandwidth-bound: fewer bytes and fewer fixed costs pay, and a shorter loop (E50j) pays less than predicted.
 
-- The QPU writes one flag word per 16-row group (an OR of its lanes) instead of 16, and q3pi checks the flags only for groups where it is set: the read-back halves.
-- Better: the QPU also keeps the best logit and its row per lane (the argmax), so for greedy decoding the ARM reads 16 x 12 candidates, not 262,144 floats. Ties must resolve as on the ARM: the lowest index wins.
-- Prediction: 20 to 25 ms less per token (about 7 %).
+- Change: a second kernel for the LM head (`fused(argmax=True)`, 471 instructions): each lane keeps its best logit and row; each QPU writes 3 rows (best keys, rows, the OR of all flags). Float order is compared as integers (u ^ ((u >> 31) & 0x7fffffff), -0 taken as +0); ties go to the first row, as in q3pi's `>` loop. A flag anywhere means the whole head is recomputed with the normal kernel.
+- Trap: comparing keys by `best - key` overflows (keys span all of int32; the start value is -2^31), and the first test chose wrong tokens. `imax`, then an equality test, fixed it.
+- **Result: 2.75 → 2.90 tok/s (344 ms/token), tokens identical** (5 prompts x 32); read-back 6.5 → 2.1 s over the run.
 
 ### E50j: a shorter kernel loop (exact)
 

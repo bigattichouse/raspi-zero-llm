@@ -29,7 +29,10 @@ INFLIGHT = 4
 
 
 @qpu
-def fused(asm):
+def fused(asm, argmax=False):
+    """argmax=True (for the LM head): no per-row output; each lane keeps its best logit and row
+    (ties: the first, as q3pi's `>` loop), and each QPU writes 3 rows at the end: best keys, best rows,
+    the OR of every row's flags. Two more uniforms: this QPU's first row (q * 16), rows per step (nth * 16)."""
     consts = load_consts(globals(), [ra0, ra23, ra24, ra30, ra31],
                          [rb0, rb5, rb6, rb7, rb8, rb9, rb23, rb24, rb30])
     o = Ops(globals(), consts)
@@ -50,6 +53,13 @@ def fused(asm):
     iadd(r0, r0, r1, set_flags=False)
     iadd(ra2, ra2, r1, set_flags=False)
     ldi(rb1, 64)
+    if argmax:
+        mov(r1, element_number)
+        iadd(ra7, r1, uniform, set_flags=False)   # this lane's first row
+        mov(rb31, uniform)                         # rows to this QPU's next group
+        ldi(rb10, -2**31)                          # best key (below every float's key)
+        ldi(rb11, -1)                              # its row
+        mov(ra8, 0)                                # the flags of all rows
     L.group
     mov(uniforms_address, ra5)
     for _ in range(INFLIGHT):
@@ -100,16 +110,35 @@ def fused(asm):
         isub(r0, r0, rb1, set_flags=False)
     iadd(r0, r0, rb2, set_flags=False)
     iadd(ra2, ra2, rb3, set_flags=False)
-    mutex_acquire()
-    setup_dma_store_stride(0)
-    setup_vpm_write()
-    mov(vpm, rb27)
-    mov(vpm, ra28)
-    setup_dma_store(nrows=2)
-    start_dma_store(ra3)
-    wait_dma_store()
-    mutex_release()
-    iadd(ra3, ra3, rb4, set_flags=False)
+    if argmax:
+        # float order as integers: key = u ^ ((u >> 31) & 0x7fffffff), with -0 as +0 (they compare equal)
+        o.last_w = None
+        o.mov(r1, rb27)
+        o.test(r1, 0x80000000)
+        o.mov(r1, 0, cond='zs')
+        o('asr', r2, r1, 31)
+        o('band', r2, r2, 0x7fffffff)
+        o('bxor', r1, r1, r2)
+        # best < key, strictly (the first row wins ties). Not by best - key: that overflows over the
+        # full int32 range of keys. imax, then compare for equality only.
+        o('imax', r2, rb10, r1)
+        o.test(r2, rb10)                        # Z clear: the key is larger
+        o.mov(rb11, ra7, cond='zc')
+        o.mov(rb10, r2)
+        o.mov(r1, ra28)
+        o('bor', ra8, ra8, r1)
+        o('iadd', ra7, ra7, rb31)
+    else:
+        mutex_acquire()
+        setup_dma_store_stride(0)
+        setup_vpm_write()
+        mov(vpm, rb27)
+        mov(vpm, ra28)
+        setup_dma_store(nrows=2)
+        start_dma_store(ra3)
+        wait_dma_store()
+        mutex_release()
+        iadd(ra3, ra3, rb4, set_flags=False)
     nop()
     isub(ra1, ra1, 1)
     jzc(L.group)
@@ -117,10 +146,19 @@ def fused(asm):
     nop()
     nop()
     mutex_acquire()
-    setup_vpm_write()
-    mov(vpm, ra8)
-    setup_dma_store(nrows=1)
-    start_dma_store(ra7)
+    if argmax:
+        setup_dma_store_stride(0)
+        setup_vpm_write()
+        mov(vpm, rb10)
+        mov(vpm, rb11)
+        mov(vpm, ra8)
+        setup_dma_store(nrows=3)
+        start_dma_store(ra3)
+    else:
+        setup_vpm_write()
+        mov(vpm, ra8)
+        setup_dma_store(nrows=1)
+        start_dma_store(ra7)
     wait_dma_store()
     mutex_release()
     exit()

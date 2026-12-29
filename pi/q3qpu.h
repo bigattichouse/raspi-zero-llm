@@ -28,13 +28,13 @@ typedef struct {
     const uint8_t *p;             /* the matrix in the model file (the key) */
     int r0, rows, cols, nth;      /* this part: rows r0 .. r0 + rows - 1 */
     gbuf_t g;                     /* weights | scales | out | uniforms | done rows */
-    size_t off_f, off_out, off_unif, off_done;
+    size_t off_f, off_out, off_unif, off_done, off_unif_am, off_am;   /* _am: the argmax kernel's */
     uint32_t run;
 } qpu_mat_t;
 
 static int qpu_mb = -1, qpu_memfd = -1, qpu_cma = -1;
 static volatile uint32_t *qpu_v3d;
-static gbuf_t qpu_code, qpu_x;
+static gbuf_t qpu_code, qpu_code_am, qpu_x;
 static qpu_mat_t qpu_mats[512];
 static int qpu_nmats;
 static size_t qpu_bytes;
@@ -111,6 +111,7 @@ static void qpu_shutdown(void) {
     qpu_nmats = 0;
     gbuf_free(&qpu_x);
     gbuf_free(&qpu_code);
+    gbuf_free(&qpu_code_am);
     if (qpu_mb >= 0) { qpu_mbox(MB_ENABLE_QPU, 1, 0, 0, 0); close(qpu_mb); qpu_mb = -1; }
 }
 static void qpu_on_signal(int s) { qpu_shutdown(); signal(s, SIG_DFL); raise(s); }
@@ -132,11 +133,13 @@ static int qpu_init(int kmax) {
     qpu_v3d[0xe00 / 4] = 0;               /* DBCFG */
     qpu_v3d[0xe2c / 4] = 0;               /* DBQITE: QPU interrupts off, the firmware must not see them */
     qpu_v3d[0xe30 / 4] = 0xffffffffu;     /* DBQITC */
-    if (!gbuf_alloc(&qpu_code, sizeof Q3QPU_CODE) || !gbuf_alloc(&qpu_x, (size_t)(kmax / 32) * 34 * 4)) {
-        fprintf(stderr, "q3qpu: no GPU memory for the kernel (gpu_mem in config.txt)\n");
+    if (!gbuf_alloc(&qpu_code, sizeof Q3QPU_CODE) || !gbuf_alloc(&qpu_code_am, sizeof Q3QPU_CODE_ARGMAX) ||
+        !gbuf_alloc(&qpu_x, (size_t)(kmax / 32) * 34 * 4)) {
+        fprintf(stderr, "q3qpu: no GPU memory for the kernel\n");
         return 0;
     }
     memcpy(qpu_code.arm, Q3QPU_CODE, sizeof Q3QPU_CODE);
+    memcpy(qpu_code_am.arm, Q3QPU_CODE_ARGMAX, sizeof Q3QPU_CODE_ARGMAX);
     return 1;
 }
 
@@ -159,7 +162,9 @@ static int qpu_upload_part(const qmat_t *W, int r0, int R) {
     m->off_out = m->off_f + (size_t)R * nb * 4;
     m->off_unif = m->off_out + (size_t)groups * 128;
     m->off_done = m->off_unif + (size_t)m->nth * 64;
-    if (!gbuf_alloc(&m->g, m->off_done + (size_t)m->nth * 64)) return 0;
+    m->off_unif_am = m->off_done + (size_t)m->nth * 64;
+    m->off_am = m->off_unif_am + (size_t)m->nth * 64;
+    if (!gbuf_alloc(&m->g, m->off_am + (size_t)m->nth * 192)) return 0;
     uint32_t *stage = malloc((size_t)16 * K);
     float *fst = malloc((size_t)16 * nb * 4);
     for (int g = 0; g < groups; g++) {
@@ -190,6 +195,9 @@ static int qpu_upload_part(const qmat_t *W, int r0, int R) {
                           qpu_x.bus, (uint32_t)nb, m->g.bus + (uint32_t)m->off_f + q * fb, (m->nth - 1) * fb,
                           m->g.bus + (uint32_t)m->off_done + q * 64u, 0};   /* done row: unused here (SRQCS counts) */
         memcpy(u + q * 16, v, sizeof v);
+        v[3] = m->g.bus + (uint32_t)m->off_am + q * 192u;   /* argmax kernel: 3 rows per QPU */
+        v[11] = (uint32_t)q * 16; v[12] = (uint32_t)m->nth * 16;
+        memcpy((uint32_t *)(m->g.arm + m->off_unif_am) + q * 16, v, sizeof v);
     }
     qpu_bytes += m->g.size;
     qpu_nmats++;
@@ -220,66 +228,115 @@ typedef void (*qpu_rows_fn)(float *, const qmat_t *, int, int, const int8_t *, c
 
 /* y = W x on the QPUs. Returns 0 (nothing written) when W is not in GPU memory or an input scale
  * is outside the kernel's domain; then the caller computes it on the ARM. */
-static int qpu_matvec(float *y, const qmat_t *W, const int8_t *xq, const float *xd, qpu_rows_fn arm_rows) {
-    qpu_mat_t *m = qpu_find(W);
-    if (!m) return 0;
-    int K = m->cols, nb = K / 32;
-    double ta = qpu_now();
+/* The x stream for one input: per block 32 x values, 128 * sum(x), xd. 0 if an xd is outside the
+ * kernel's domain (denormal, inf, NaN). */
+static int qpu_put_x(const int8_t *xq, const float *xd, int nb) {
     uint32_t xs[64 * 34];
     if (nb > 64) return 0;
     for (int b = 0; b < nb; b++) {
         uint32_t d;
         memcpy(&d, &xd[b], 4);
         uint32_t e = (d >> 23) & 255;
-        if ((d & 0x7fffffffu) && (e == 0 || e == 255)) return 0;   /* denormal, inf or NaN */
+        if ((d & 0x7fffffffu) && (e == 0 || e == 255)) return 0;
         int32_t sum = 0;
         for (int i = 0; i < 32; i++) { int32_t v = xq[b * 32 + i]; xs[b * 34 + i] = (uint32_t)v; sum += v; }
         xs[b * 34 + 32] = (uint32_t)(128 * sum);
         xs[b * 34 + 33] = d;
     }
     memcpy(qpu_x.arm, xs, (size_t)nb * 34 * 4);
-    double tb = qpu_now(), trun = 0, tread = 0;
-    int covered = 0;
-    for (; m < qpu_mats + qpu_nmats && m->p == W->p && m->r0 == covered; m++) {
-    int groups = m->rows / 16;
-    double t1 = qpu_now();
+    __sync_synchronize();
+    return 1;
+}
+
+/* Run one part's program on its QPUs and wait. */
+static void qpu_run(qpu_mat_t *m, uint32_t code_bus, size_t unif_off) {
+    volatile uint32_t *r = qpu_v3d;
     m->run++;
     __sync_synchronize();
-    volatile uint32_t *r = qpu_v3d;
     r[0x020 / 4] = 1u << 2;                           /* L2CACTL: clear the L2 cache */
     r[0x024 / 4] = 0xffffffffu;                       /* SLCACTL: clear the slice caches */
     r[0x43c / 4] = (1u << 7) | (1u << 8) | (1u << 16);   /* SRQCS: reset the error bit and counters */
-    uint32_t ub = m->g.bus + (uint32_t)m->off_unif;
+    uint32_t ub = m->g.bus + (uint32_t)unif_off;
     for (int q = 0; q < m->nth; q++) {
         r[0x434 / 4] = ub + q * 64u;                  /* SRQUA */
-        r[0x430 / 4] = qpu_code.bus;                  /* SRQPC: queues the request */
+        r[0x430 / 4] = code_bus;                      /* SRQPC: queues the request */
     }
     double t0 = 0;
     for (long spin = 0; ((r[0x43c / 4] >> 16) & 0xff) != (uint32_t)m->nth; spin++)
         if ((spin & 0xffff) == 0xffff) {
-            struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-            double t = ts.tv_sec + ts.tv_nsec * 1e-9;
+            double t = qpu_now();
             if (t0 == 0) t0 = t;
             else if (t - t0 > 2.0) { fprintf(stderr, "q3qpu: QPU timeout (SRQCS %08x)\n", r[0x43c / 4]); exit(1); }
         }
     r[0xe30 / 4] = 0xffffffffu;                       /* the program's exit interrupts */
     __sync_synchronize();
-    double t2 = qpu_now();
-    const uint32_t *o = (const uint32_t *)(m->g.arm + m->off_out);
-    for (int g = 0; g < groups; g++) {
-        uint32_t blk[32];
-        int rr = m->r0 + g * 16;
-        memcpy(blk, o + g * 32, sizeof blk);
-        memcpy(y + rr, blk, 64);
-        for (int l = 0; l < 16; l++)
-            if (blk[16 + l]) { arm_rows(y + rr + l, W, rr + l, rr + l + 1, xq, xd); qpu_flagged++; }
-    }
-    trun += t2 - t1; tread += qpu_now() - t2;
-    covered += m->rows;
+}
+
+static int qpu_matvec(float *y, const qmat_t *W, const int8_t *xq, const float *xd, qpu_rows_fn arm_rows) {
+    qpu_mat_t *m = qpu_find(W);
+    if (!m) return 0;
+    double ta = qpu_now();
+    if (!qpu_put_x(xq, xd, m->cols / 32)) return 0;
+    double tb = qpu_now(), trun = 0, tread = 0;
+    int covered = 0;
+    for (; m < qpu_mats + qpu_nmats && m->p == W->p && m->r0 == covered; m++) {
+        int groups = m->rows / 16;
+        double t1 = qpu_now();
+        qpu_run(m, qpu_code.bus, m->off_unif);
+        double t2 = qpu_now();
+        const uint32_t *o = (const uint32_t *)(m->g.arm + m->off_out);
+        for (int g = 0; g < groups; g++) {
+            uint32_t blk[32];
+            int rr = m->r0 + g * 16;
+            memcpy(blk, o + g * 32, sizeof blk);
+            memcpy(y + rr, blk, 64);
+            for (int l = 0; l < 16; l++)
+                if (blk[16 + l]) { arm_rows(y + rr + l, W, rr + l, rr + l + 1, xq, xd); qpu_flagged++; }
+        }
+        trun += t2 - t1; tread += qpu_now() - t2;
+        covered += m->rows;
     }
     if (covered < W->rows) arm_rows(y + covered, W, covered, W->rows, xq, xd);   /* rows not in GPU memory */
     qpu_t_prep += tb - ta; qpu_t_run += trun; qpu_t_read += tread;
     qpu_calls++;
+    return 1;
+}
+
+/* Greedy argmax of y = W x without reading y back: the argmax kernel keeps each lane's best row.
+ * The same choice as q3pi's loop (`if (y[i] > best)`, the first of equal values wins): float order
+ * is integer order of u ^ ((u >> 31) & 0x7fffffff), with -0 taken as +0. Returns 0 (the caller
+ * computes all the logits) if W is not wholly in GPU memory, an xd is out of domain, or a row was
+ * flagged. */
+static int qpu_argmax(const qmat_t *W, const int8_t *xq, const float *xd, int *best) {
+    qpu_mat_t *m = qpu_find(W);
+    if (!m) return 0;
+    int covered = 0;
+    for (qpu_mat_t *p = m; p < qpu_mats + qpu_nmats && p->p == W->p && p->r0 == covered; p++) covered += p->rows;
+    if (covered != W->rows) return 0;
+    double ta = qpu_now();
+    if (!qpu_put_x(xq, xd, m->cols / 32)) return 0;
+    double tb = qpu_now(), trun = 0, tread = 0;
+    int32_t bk = INT32_MIN;
+    int br = -1;
+    for (; m < qpu_mats + qpu_nmats && m->p == W->p; m++) {
+        double t1 = qpu_now();
+        qpu_run(m, qpu_code_am.bus, m->off_unif_am);
+        double t2 = qpu_now();
+        uint32_t res[12 * 48];
+        memcpy(res, m->g.arm + m->off_am, (size_t)m->nth * 192);
+        for (int q = 0; q < m->nth; q++)
+            for (int l = 0; l < 16; l++) {
+                int32_t k = (int32_t)res[q * 48 + l], row = (int32_t)res[q * 48 + 16 + l];
+                if (res[q * 48 + 32 + l]) return 0;   /* a flagged row: recompute everything */
+                if (row < 0) continue;                /* a lane with no rows */
+                row += m->r0;
+                if (k > bk || (k == bk && row < br)) { bk = k; br = row; }
+            }
+        trun += t2 - t1; tread += qpu_now() - t2;
+    }
+    qpu_t_prep += tb - ta; qpu_t_run += trun; qpu_t_read += tread;
+    qpu_calls++;
+    *best = br < 0 ? 0 : br;
     return 1;
 }
 

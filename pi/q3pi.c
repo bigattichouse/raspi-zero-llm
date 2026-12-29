@@ -486,6 +486,9 @@ static int lm_argmax(const float *hn, const int8_t *xq, const float *xd) {
     int best = 0;
     float bv = -INFINITY;
     if (g_cull <= 0) {
+#ifdef Q3_QPU
+        if (!getenv("Q3QPU_NOARGMAX") && qpu_argmax(&LMH, xq, xd, &best)) return best;   /* E50i */
+#endif
         matvec(LOG, &LMH, xq, xd);
         for (int i = 0; i < V; i++) if (LOG[i] > bv) { bv = LOG[i]; best = i; }
     } else {
