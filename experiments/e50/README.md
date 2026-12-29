@@ -91,6 +91,30 @@ The estimate before measuring was 0.1 to 0.2 s. gcc kept the 16 sums in memory, 
 
 **Per token now (estimate):** QPU about 0.22 s; ARM scale work 0.30 s with VFP vectors (from the uncached buffer), partly overlapped: about 0.35 to 0.5 s (2 to 2.8 tok/s), against 1.54 s (0.65 tok/s) on the ARM alone. With the scale work on the QPUs (soft float): about 0.25 s (about 4 tok/s), still exact.
 
+### The whole matrix-vector product on the QPUs, bit-identical (E50e, `softfloat.py`, `qpu_softfloat.py`, `qpu_fused.py`)
+
+Since the QPU's fmul and fadd are not IEEE, the scale step is done with **IEEE fp32 multiply and add built from integer operations** (round to nearest even): the 48-bit mantissa product from four `mul24`s on 12-bit halves, `clz` to normalize the sum, guard and sticky bits. Domain: zeros and normal numbers. A denormal, infinity or NaN, in or out, sets a per-row flag, and the ARM redoes that row. In the fused kernel the inputs are checked on the ARM instead (scales once at load, `xd` once per call), and every intermediate result is range-checked on the QPU.
+
+| Test | Result |
+| --- | --- |
+| `softfloat.py` (numpy, QPU operations only) against numpy float32: random bits over all exponents, wide range, cancellation, near-ties, the scale step's range, zeros / signed zeros / edges | **exact**, 12 M cases per operation; every out-of-domain case flagged (extra flags only for products that underflow) |
+| `qpu_softfloat.py` on one QPU against `softfloat.py` | **exact**, results and flags, about 1 M pairs |
+| `qpu_fused.py`: y[r] = sum over b of (scale x xd) x (float)int, on random matrices and on real Gemma matrices (layer 0 gate and down, layer 17 down, layer 5 q, layer 9 k) with their real scales | **bit-identical** to IEEE fp32 in q3pi's order, 10 inputs each; no row flagged |
+
+Speed (12 QPUs, direct launch):
+
+| Matrix | Integer kernel only (E50d) | **Fused, exact floats** | ARM alone |
+| --- | --- | --- | --- |
+| 2048x640 (gate, up) | 1.11 ms + ARM scale step | **1.46 ms** | about 7 ms |
+| 640x2048 (down) | 1.23 ms + ARM | **1.63 to 1.69 ms** | |
+| 1024x640 (q) | 0.70 ms + ARM | **0.85 ms** | |
+| 256x640 (k, v) | 0.33 ms + ARM | **0.41 ms** | |
+| 16384x640 | 7.1 ms | **9.85 ms** (1.07 GB/s) | |
+
+**The instruction cache sets the cost of the float steps.** Timing variants with 0 to 3 of the float steps (`fused_time.py`, 16384x640): a 292-instruction loop costs about the same as the integer kernel alone (hidden under memory), 434 instructions add 3 ms, and 592 add 11 ms. The cache appears to hold about 512 instructions. Constants in registers (in both register files, the wrapper picks the copy that does not clash), short-lived temporaries in accumulators, and no input checks brought the kernel from 592 to 459 instructions and the large matrix from 19.1 to 9.85 ms. Before that, 2 ms per call was host overhead: py-videocore's `addresses()` inside the timed section.
+
+**Per token (estimate, exact):** layers about 7.2 ms each (0.13 s for 18), full LM head about 0.16 s, the ARM's other work about 0.04 s: **about 0.33 s, about 3 tok/s**, against 1.54 s (0.65 tok/s). The ARM reads one float per row, not 67 MB.
+
 ## What it means
 
 - **The GPU works on this OS** with the KMS driver off. It roughly matches Idein's published figure for the chip.
@@ -106,7 +130,7 @@ The estimate before measuring was 0.1 to 0.2 s. gcc kept the 16 sums in memory, 
 
 ## Resume here (state on 2026-12-29)
 
-**Done:** E50a (QPU compute works), E50b (bandwidth 1.0 to 1.2 GB/s), E50c (exact int8 kernel at the bandwidth ceiling), E50d step 1 (direct launch: 0.1 to 0.24 ms instead of 1.3 ms). **Next:** the ARM's scale work (0.36 to 0.48 s per token, measured; see "Launch and the ARM's share"), which now sets the per-token time. The table below is the estimate from before step 1.
+**Done:** E50a (QPU compute works), E50b (bandwidth 1.0 to 1.2 GB/s), E50c (exact int8 kernel at the bandwidth ceiling), E50d (direct launch; ARM scale step measured), **E50e (the whole matrix-vector product on the QPUs, bit-identical, 2048x640 in 1.46 ms)**. **Next:** the q3pi integration (C host, weights and fp32 scales in GPU memory, tokens checked as identical), then fewer instructions in the loop (459, under the cache's ~512). The table below is the estimate from before E50d.
 
 Per token on Gemma (18 layers x 7 matrices + the LM head = 127 launches), from the E50c numbers:
 

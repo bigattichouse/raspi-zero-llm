@@ -24,13 +24,16 @@ class Cursor:
         self.off = a + n
         return a
 
-    def q(self, rows, cols):
+    def q(self, rows, cols, scales=False):
         a = self.take(rows * (cols // 32) * 34)
         blocks = self.buf[a:a + rows * (cols // 32) * 34].reshape(rows, cols // 32, 34)
-        return blocks[:, :, 2:].view(np.int8).reshape(rows, cols)
+        w = blocks[:, :, 2:].view(np.int8).reshape(rows, cols)
+        if scales:
+            return w, np.ascontiguousarray(blocks[:, :, :2]).view('<f2').reshape(rows, cols // 32).astype(np.float32)
+        return w
 
 
-def load(path, want):
+def load(path, want, scales=False):
     buf = np.memmap(path, dtype=np.uint8, mode='r')
     assert bytes(buf[:4]) == b'Q3PI'
     h = buf[4:52].view('<i4')
@@ -57,10 +60,18 @@ def load(path, want):
             c.take(HD * 4)
         for name, (r, k) in [('wq', (QD, D)), ('wk', (KVD, D)), ('wv', (KVD, D)), ('wo', (D, QD)),
                              ('wg', (FF, D)), ('wu', (FF, D)), ('wd', (D, FF))]:
-            m = c.q(r, k)
             if (l, name) in want:
-                out[(l, name)] = np.array(m)
+                m = c.q(r, k, scales)
+                out[(l, name)] = (np.array(m[0]), m[1]) if scales else np.array(m)
+            else:
+                c.q(r, k)
     return out
+
+
+def load_with_scales(path, want):
+    """[(key, int8 weights, fp32 scales)] for the fused kernel (qpu_fused.py)."""
+    got = load(path, want, scales=True)
+    return [(key, got[key][0], got[key][1]) for key in want]
 
 
 def quantize(x):

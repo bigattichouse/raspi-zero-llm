@@ -1,0 +1,232 @@
+"""E50e: the whole Q8_0 matrix-vector product on the QPUs, bit-identical to the ARM.
+
+y[r] = sum over blocks b, in order, of (scale[r, b] * xd[b]) * (float)dot32(w[r, b], x[b]),
+each multiply and add rounded as IEEE fp32 (round to nearest even), as q3pi's matvec_rows does on
+the VFP. The block integers come from qpu_gemv.py's method; the float steps from
+qpu_softfloat.py's integer emulation (the QPU's own fmul/fadd are not correctly rounded).
+
+Per row group (16 rows, one per lane) the kernel writes two rows: the 16 sums and 16 flags. A flag
+means a denormal, infinity or NaN appeared somewhere in that row; the ARM recomputes the row.
+The fp32 scales are stored once, interleaved as (group, block, lane), and read through TMU1.
+Run as root: sudo ~/qv/bin/python qpu_fused.py
+"""
+import os
+import sys
+import time
+
+import numpy as np
+
+from videocore.assembler import assemble, qpu
+from videocore.driver import Driver
+
+from qpu_direct import V3D
+from qpu_gemv import interleave, reference as int_reference
+from qpu_softfloat import Ops, emit_fadd, emit_fmul, fast_temps, load_consts
+
+NQPU = 12
+SF = int(os.environ.get('E50_SF', 3))   # timing only: how many of the 3 float steps to emit
+INFLIGHT = 4
+
+
+@qpu
+def fused(asm):
+    consts = load_consts(globals(), [ra0, ra23, ra24, ra30, ra31],
+                         [rb0, rb5, rb6, rb7, rb8, rb9, rb23, rb24, rb30])
+    o = Ops(globals(), consts)
+    fm, fa = fast_temps(globals())
+    mov(tmu_noswap, 1)
+    mov(r0, uniform)                    # this QPU's first weight group
+    mov(ra1, uniform)                   # groups for this QPU
+    mov(rb2, uniform)                   # weight bytes to skip after a group
+    mov(ra3, uniform)                   # output address (2 rows of 16 per group)
+    mov(rb4, uniform)                   # output bytes to advance per group
+    mov(ra5, uniform)                   # x stream address
+    mov(ra6, uniform)                   # blocks per row
+    mov(ra2, uniform)                   # this QPU's first scale group
+    mov(rb3, uniform)                   # scale bytes to skip after a group
+    mov(ra7, uniform)                   # done row
+    mov(ra8, uniform)                   # run number
+    imul24(r1, element_number, 4)
+    iadd(r0, r0, r1, set_flags=False)
+    iadd(ra2, ra2, r1, set_flags=False)
+    ldi(rb1, 64)
+    L.group
+    mov(uniforms_address, ra5)
+    for _ in range(INFLIGHT):
+        mov(tmu0_s, r0)
+        iadd(r0, r0, rb1, set_flags=False)
+    mov(ra9, ra6)                       # block counter
+    mov(rb27, 0)                        # the row sums, +0
+    mov(ra28, 0)                        # the rows' flags
+    L.block
+    mov(tmu1_s, ra2)                    # this block's 16 scales
+    iadd(ra2, ra2, rb1, set_flags=False)
+    mov(r2, 0)
+    for j in range(8):
+        w = ra10 if j % 2 == 0 else ra11
+        nop(sig='load tmu0')
+        mov(w, r4).mov(tmu0_s, r0)
+        iadd(r0, r0, rb1, set_flags=False)
+        imul24(r1, w.unpack('8a'), uniform)
+        iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack('8b'), uniform)
+        iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack('8c'), uniform)
+        iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack('8d'), uniform)
+        iadd(r2, r2, r1, set_flags=False)
+    shl(r2, r2, 8, set_flags=False)
+    asr(r2, r2, 8, set_flags=False)
+    isub(r2, r2, uniform, set_flags=False)   # the exact block integer
+    itof(rb26, r2, set_flags=False)          # exact: |integer| < 2^22
+    mov(rb25, uniform)                       # xd[b]
+    nop(sig='load tmu1')
+    mov(ra25, r4)                            # scale[r, b]
+    o.last_w = 'ra25'
+    if SF >= 1:
+        emit_fmul(o, ra25, rb25, ra26, rb28, fm, check_inputs=False)  # scale * xd (inputs checked on the ARM)
+    if SF >= 2:
+        emit_fmul(o, ra26, rb26, ra27, ra29, fm, check_inputs=False)  # * the integer
+    if SF >= 3:
+        emit_fadd(o, rb27, ra27, rb27, rb29, fa, check_inputs=False)  # sum += product
+    o('bor', ra28, ra28, rb28)
+    o('bor', ra28, ra28, ra29)
+    o('bor', ra28, ra28, rb29)
+    isub(ra9, ra9, 1)
+    jzc(L.block)
+    nop()
+    nop()
+    nop()
+    for _ in range(INFLIGHT):           # the extra weight requests past the group's end
+        nop(sig='load tmu0')
+    for _ in range(INFLIGHT):
+        isub(r0, r0, rb1, set_flags=False)
+    iadd(r0, r0, rb2, set_flags=False)
+    iadd(ra2, ra2, rb3, set_flags=False)
+    mutex_acquire()
+    setup_dma_store_stride(0)
+    setup_vpm_write()
+    mov(vpm, rb27)
+    mov(vpm, ra28)
+    setup_dma_store(nrows=2)
+    start_dma_store(ra3)
+    wait_dma_store()
+    mutex_release()
+    iadd(ra3, ra3, rb4, set_flags=False)
+    nop()
+    isub(ra1, ra1, 1)
+    jzc(L.group)
+    nop()
+    nop()
+    nop()
+    mutex_acquire()
+    setup_vpm_write()
+    mov(vpm, ra8)
+    setup_dma_store(nrows=1)
+    start_dma_store(ra7)
+    wait_dma_store()
+    mutex_release()
+    exit()
+
+
+def x_stream(xq, xd):
+    K = xq.shape[0]
+    xb = xq.astype(np.int32).reshape(K // 32, 32)
+    corr = 128 * xb.sum(axis=1, keepdims=True)
+    xdb = xd.astype(np.float32).view(np.int32).reshape(K // 32, 1)
+    return np.concatenate([xb, corr, xdb], axis=1).reshape(-1).view(np.uint32)
+
+
+class QpuFused:
+    def __init__(self, drv, wq, scales, v3d=None):
+        self.drv, self.v3d = drv, v3d
+        self.R, self.K = wq.shape
+        nb = self.K // 32
+        assert self.R % 16 == 0 and self.K % 32 == 0
+        self.groups = self.R // 16
+        w = interleave(wq)
+        self.w = drv.alloc(w.size + 16 * INFLIGHT * 2, 'uint32')
+        self.w[:w.size] = w.reshape(-1)
+        f = scales.astype(np.float32).reshape(self.groups, 16, nb).transpose(0, 2, 1)
+        self.f = drv.alloc(f.size, 'float32')
+        self.f[:] = f.reshape(-1)
+        self.x = drv.alloc(nb * 34, 'uint32')
+        self.out = drv.alloc((self.groups, 2, 16), 'uint32')
+        self.code = drv.program(fused)
+        self.nth = min(NQPU, self.groups)
+        self.unif = drv.alloc((self.nth, 11), 'uint32')
+        self.done = drv.alloc((self.nth, 16), 'uint32')
+        self.done[:] = 0
+        self.runs = 0
+        gb, fb = 16 * self.K, nb * 64
+        for q in range(self.nth):
+            n = len(range(q, self.groups, self.nth))
+            self.unif[q] = [self.w.address + q * gb, n, (self.nth - 1) * gb,
+                            self.out.address + q * 128, self.nth * 128, self.x.address, nb,
+                            self.f.address + q * fb, (self.nth - 1) * fb, self.done.addresses()[q, 0], 0]
+        self.unif_addrs = [int(a) for a in self.unif.addresses()[:, 0]]   # once: addresses() is slow
+
+    def run(self, xq, xd):
+        self.x[:] = x_stream(xq, xd)
+        self.runs += 1
+        self.unif[:, 10] = self.runs
+        t0 = time.perf_counter()
+        if self.v3d:
+            self.v3d.launch(self.code.address, self.unif_addrs)
+            self.v3d.wait()
+        else:
+            self.drv.execute(n_threads=self.nth, program=self.code, uniforms=self.unif)
+            while (np.array(self.done[:, 0]) != self.runs).any() and time.perf_counter() - t0 < 2:
+                pass
+        dt = time.perf_counter() - t0
+        o = np.array(self.out)
+        y = o[:, 0, :].reshape(-1).view(np.float32)
+        flag = o[:, 1, :].reshape(-1) != 0
+        return y, flag, dt
+
+
+def reference(wq, scales, xq, xd):
+    """q3pi's order on IEEE fp32: acc += (scale * xd) * (float)s, block by block."""
+    S = int_reference(wq, xq).astype(np.float32)
+    acc = np.zeros(wq.shape[0], np.float32)
+    for b in range(S.shape[1]):
+        acc = (acc + (scales[:, b] * xd[b]) * S[:, b]).astype(np.float32)
+    return acc
+
+
+def quantize(x):
+    xb = x.reshape(-1, 32)
+    d = (np.abs(xb).max(axis=1) / 127).astype(np.float32)
+    q = np.round(xb / np.where(d == 0, 1, d)[:, None]).astype(np.int8).reshape(-1)
+    return q, d
+
+
+def main():
+    print(f"kernel: {len(assemble(fused)) // 8} instructions")
+    rng = np.random.default_rng(13)
+    mats = []
+    if len(sys.argv) > 1:   # real Gemma matrices with their scales
+        from qpu_gemv_real import load_with_scales
+        mats = load_with_scales(sys.argv[1], [(0, 'wg'), (0, 'wd'), (17, 'wd'), (5, 'wq'), (9, 'wk')])
+    else:
+        for R, K in [(16, 64), (192, 640), (2048, 640), (640, 2048)]:
+            wq = rng.integers(-128, 128, size=(R, K), dtype=np.int8)
+            sc = (rng.random((R, K // 32)) * 0.02 + 1e-4).astype(np.float16).astype(np.float32)
+            mats.append(((R, K), wq, sc))
+    with Driver() as drv:
+        v3d = V3D()
+        with np.errstate(all='ignore'):
+            for key, wq, sc in mats:
+                m = QpuFused(drv, wq, sc, v3d)
+                ts, bad, nflag = [], 0, 0
+                for trial in range(10):
+                    xq, xd = quantize(rng.standard_normal(wq.shape[1]).astype(np.float32) * (1 + 20 * (trial % 3 == 2)))
+                    y, flag, dt = m.run(xq, xd)
+                    ts.append(dt)
+                    want = reference(wq, sc, xq, xd)
+                    bad += int(((y.view(np.uint32) != want.view(np.uint32)) & ~flag).sum())
+                    nflag += int(flag.sum())
+                print(f"{key} {wq.shape[0]}x{wq.shape[1]}: {'BIT-IDENTICAL' if bad == 0 else f'{bad} rows DIFFER'} "
+                      f"(10 inputs), {nflag} rows flagged, median {np.median(ts) * 1e3:.3f} ms")
+                del m
+
+
+if __name__ == '__main__':
+    main()

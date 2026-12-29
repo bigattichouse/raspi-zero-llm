@@ -213,6 +213,7 @@ The VideoCore IV's 12 QPUs are idle on a headless Zero. Details and resume notes
 | E50b | QPU streaming read bandwidth | 1 to 2 GB/s. **Measured: 1.0 to 1.2 GB/s** on 12 QPUs (0.50 on one): a ceiling of about 5x to 6x per token |
 | E50c | int8 matrix-vector kernel on the QPUs (uint8 w + 128, `mul24`, int32 block sums), scales on the ARM | bit-identical block integers; 0.3 to 0.5 s per token on Gemma with the full LM head. **Measured: exact** on random and real Gemma matrices; **1.1 GB/s** on a 10 MB matrix (the ceiling), but **1.3 ms per mailbox launch**: 2048x640 takes 2.6 ms against about 7 ms on the ARM. With 127 launches a token, about 0.4 to 0.7 s per token until the launch cost is removed |
 | E50d | Weights in contiguous GPU-visible memory (larger CMA pool), ARM and QPUs in parallel, in q3pi | tokens identical to the ARM build. **Step 1, direct V3D launch (GPU_FFT's method): 1.3 ms → 0.09 to 0.24 ms**; 2048x640 in 1.1 ms. **The ARM's scale work measured at 0.36 to 0.48 s per token** (estimate 0.1 to 0.2): it now sets the speed, about 0.5 to 0.7 s per token |
+| E50e | The scale step on the QPUs too: IEEE fp32 multiply and add (round to nearest even) from integer operations, fused into the matrix kernel | **Bit-identical** on random and real Gemma matrices with real scales; 2048x640 in **1.46 ms** (ARM about 7 ms); the loop must stay under the QPU instruction cache (about 512 instructions). Estimate: about 0.33 s per token, **about 3 tok/s exact** |
 
 ## Order of work
 
