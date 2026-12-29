@@ -41,7 +41,7 @@ static gbuf_t qpu_code, qpu_code_am, qpu_code_gl, qpu_x;
 static qpu_mat_t qpu_mats[512];
 static int qpu_nmats;
 static size_t qpu_bytes;
-static long qpu_calls, qpu_flagged;
+static long qpu_calls, qpu_flagged, qpu_retries;
 static double qpu_t_prep, qpu_t_run, qpu_t_read;   /* seconds: x stream, QPUs, read-back */
 static double qpu_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 
@@ -82,12 +82,22 @@ static int gbuf_alloc_cma(gbuf_t *g, size_t size) {
     return 1;
 }
 
+/* Buffers reserved before the model file is read (qpu_load_model): file pages read during the
+ * upload land in the CMA area and can block later allocations, so every part is allocated first and
+ * the upload takes them in the same order. */
+static gbuf_t qpu_pre[512];
+static int qpu_npre, qpu_ipre, qpu_use_pre;
+
 static int gbuf_alloc(gbuf_t *g, size_t size) {
     size = (size + 4095) & ~(size_t)4095;
+    if (qpu_use_pre) {
+        if (qpu_ipre < qpu_npre && qpu_pre[qpu_ipre].size == size) { *g = qpu_pre[qpu_ipre++]; return 1; }
+        return 0;
+    }
     g->fd = -1;
     if (gbuf_alloc_cma(g, size)) return 1;
     if (qpu_cma >= 0) {   /* CMA holding pages that would not move: drop the page cache, compact, retry */
-        static int tries;
+        int tries = 0;                     /* per allocation: CMA migration can fail transiently */
         while (tries < 3) {
             tries++;
             sync();
@@ -95,8 +105,7 @@ static int gbuf_alloc(gbuf_t *g, size_t size) {
             if (f) { fputs("1", f); fclose(f); }
             f = fopen("/proc/sys/vm/compact_memory", "w");
             if (f) { fputs("1", f); fclose(f); }
-            fprintf(stderr, "q3qpu: CMA allocation of %zu KB failed; dropped caches, compacted, retry %d\n", size >> 10, tries);
-            if (gbuf_alloc_cma(g, size)) return 1;
+            if (gbuf_alloc_cma(g, size)) { qpu_retries++; return 1; }
         }
     }
     g->handle = qpu_mbox(MB_MEM_ALLOC, 3, (uint32_t)size, 4096, QPU_MEM_FLAGS);
@@ -178,12 +187,6 @@ static int qpu_upload_part_n(const qmat_t **ws, int n, int r0, int R) {
     const qmat_t *W = ws[0];
     int K = W->cols, nb = K / 32, groups = R / 16;
     if (R % 16 || K % 32 || qpu_nmats == (int)(sizeof qpu_mats / sizeof qpu_mats[0])) return 0;
-    for (int r = 0; r < R; r++)
-        for (int b = 0; b < nb; b++) {
-            uint16_t h;
-            memcpy(&h, qpu_src_row(ws, n, r0, r) + b * 34, 2);
-            if (((h >> 10) & 31) == 31) return 0;
-        }
     qpu_mat_t *m = &qpu_mats[qpu_nmats];
     m->p = W->p; m->r0 = r0; m->rows = R; m->cols = K; m->run = 0;
     m->nmem = n;
@@ -199,6 +202,12 @@ static int qpu_upload_part_n(const qmat_t **ws, int n, int r0, int R) {
     m->off_unif_gl = m->off_am + (size_t)m->nth * 192;
     m->off_list = m->off_unif_gl + (size_t)QPU_N * 64;
     if (!gbuf_alloc(&m->g, m->off_list + (size_t)groups * 4)) return 0;
+    for (int r = 0; r < R; r++)        /* a non-finite scale: this part stays on the ARM */
+        for (int b = 0; b < nb; b++) {
+            uint16_t h;
+            memcpy(&h, qpu_src_row(ws, n, r0, r) + b * 34, 2);
+            if (((h >> 10) & 31) == 31) { gbuf_free(&m->g); return 0; }
+        }
     uint32_t *stage = malloc((size_t)16 * K);
     float *fst = malloc((size_t)16 * nb * 4);
     for (int g = 0; g < groups; g++) {
@@ -305,6 +314,49 @@ static int qpu_put_x(const int8_t *xq, const float *xd, int nb) {
     return 1;
 }
 
+/* Start one part's program on its QPUs (qpu_wait_n waits). */
+static void qpu_start_n(qpu_mat_t *m, uint32_t code_bus, size_t unif_off, int nth) {
+    volatile uint32_t *r = qpu_v3d;
+    m->run++;
+    __sync_synchronize();
+    r[0x020 / 4] = 1u << 2;                           /* L2CACTL: clear the L2 cache */
+    r[0x024 / 4] = 0xffffffffu;                       /* SLCACTL: clear the slice caches */
+    r[0x43c / 4] = (1u << 7) | (1u << 8) | (1u << 16);   /* SRQCS: reset the error bit and counters */
+    uint32_t ub = m->g.bus + (uint32_t)unif_off;
+    for (int q = 0; q < nth; q++) {
+        r[0x434 / 4] = ub + q * 64u;                  /* SRQUA */
+        r[0x430 / 4] = code_bus;                      /* SRQPC: queues the request */
+    }
+}
+static void qpu_wait_n(int nth) {
+    volatile uint32_t *r = qpu_v3d;
+    double t0 = 0;
+    for (long spin = 0; ((r[0x43c / 4] >> 16) & 0xff) != (uint32_t)nth; spin++)
+        if ((spin & 0xffff) == 0xffff) {
+            double t = qpu_now();
+            if (t0 == 0) t0 = t;
+            else if (t - t0 > 2.0) { fprintf(stderr, "q3qpu: QPU timeout (SRQCS %08x)\n", r[0x43c / 4]); exit(1); }
+        }
+    r[0xe30 / 4] = 0xffffffffu;                       /* the program's exit interrupts */
+    __sync_synchronize();
+}
+
+/* E51e: the ARM takes the last share of each part's row groups while the QPUs run the rest (it
+ * would otherwise wait). Its rows come from matvec_rows, the same values. Q3QPU_ARM_SHARE (0 to 0.5).
+ * Writes each QPU's group count; returns the groups left to the QPUs. */
+static double qpu_share = -1;
+static int qpu_split(qpu_mat_t *m, size_t unif_off) {
+    if (qpu_share < 0) {
+        const char *e = getenv("Q3QPU_ARM_SHARE");
+        qpu_share = e ? atof(e) : 0.0;
+        if (qpu_share < 0 || qpu_share > 0.5) qpu_share = 0;
+    }
+    int groups = m->rows / 16, arm = groups >= 4 * m->nth ? (int)(groups * qpu_share) : 0, gq = groups - arm;
+    uint32_t *u = (uint32_t *)(m->g.arm + unif_off);
+    for (int q = 0; q < m->nth; q++) u[q * 16 + 1] = (uint32_t)((gq - q + m->nth - 1) / m->nth);
+    return gq;
+}
+
 /* Run one part's program on its QPUs and wait. */
 static void qpu_run_n(qpu_mat_t *m, uint32_t code_bus, size_t unif_off, int nth) {
     volatile uint32_t *r = qpu_v3d;
@@ -328,7 +380,7 @@ static void qpu_run_n(qpu_mat_t *m, uint32_t code_bus, size_t unif_off, int nth)
     r[0xe30 / 4] = 0xffffffffu;                       /* the program's exit interrupts */
     __sync_synchronize();
 }
-static void qpu_run(qpu_mat_t *m, uint32_t code_bus, size_t unif_off) { qpu_run_n(m, code_bus, unif_off, m->nth); }
+static inline void qpu_run(qpu_mat_t *m, uint32_t code_bus, size_t unif_off) { qpu_run_n(m, code_bus, unif_off, m->nth); }
 
 static int qpu_matvec_stack(float *y, const qmat_t *W, qpu_mat_t *m, const int8_t *xq, const float *xd, qpu_rows_fn arm_rows) {
     int K = m->cols, nb = K / 32, k = 0;
@@ -338,10 +390,16 @@ static int qpu_matvec_stack(float *y, const qmat_t *W, qpu_mat_t *m, const int8_
         double ta = qpu_now();
         if (!qpu_put_x(xq, xd, nb)) return 0;
         double t1 = qpu_now();
-        qpu_run(m, qpu_code.bus, m->off_unif);
+        int gq = qpu_split(m, m->off_unif);
+        qpu_start_n(m, qpu_code.bus, m->off_unif, m->nth);
+        for (int j = 0; j < m->nmem; j++) {             /* the ARM's share, member by member */
+            int a = m->mem_off[j], b = a + m->mem[j]->rows, lo = a > gq * 16 ? a : gq * 16;
+            if (lo < b) arm_rows(qpu_cache_y + lo, m->mem[j], lo - a, b - a, xq, xd);
+        }
+        qpu_wait_n(m->nth);
         double t2 = qpu_now();
         const uint32_t *o = (const uint32_t *)(m->g.arm + m->off_out);
-        for (int g = 0; g < m->rows / 16; g++) {
+        for (int g = 0; g < gq; g++) {
             uint32_t blk[32];
             memcpy(blk, o + g * 32, sizeof blk);
             memcpy(qpu_cache_y + g * 16, blk, 64);
@@ -372,12 +430,15 @@ static int qpu_matvec(float *y, const qmat_t *W, const int8_t *xq, const float *
     double tb = qpu_now(), trun = 0, tread = 0;
     int covered = 0;
     for (; m < qpu_mats + qpu_nmats && m->p == W->p && m->r0 == covered; m++) {
-        int groups = m->rows / 16;
         double t1 = qpu_now();
-        qpu_run(m, qpu_code.bus, m->off_unif);
+        int gq = qpu_split(m, m->off_unif);
+        qpu_start_n(m, qpu_code.bus, m->off_unif, m->nth);
+        if (gq * 16 < m->rows)                          /* the ARM's share while the QPUs run */
+            arm_rows(y + m->r0 + gq * 16, W, m->r0 + gq * 16, m->r0 + m->rows, xq, xd);
+        qpu_wait_n(m->nth);
         double t2 = qpu_now();
         const uint32_t *o = (const uint32_t *)(m->g.arm + m->off_out);
-        for (int g = 0; g < groups; g++) {
+        for (int g = 0; g < gq; g++) {
             uint32_t blk[32];
             int rr = m->r0 + g * 16;
             memcpy(blk, o + g * 32, sizeof blk);
@@ -410,9 +471,23 @@ static int qpu_argmax(const qmat_t *W, const int8_t *xq, const float *xd, int *b
     double tb = qpu_now(), trun = 0, tread = 0;
     int32_t bk = INT32_MIN;
     int br = -1;
+    static float tail[QPU_PART_ROWS];
     for (; m < qpu_mats + qpu_nmats && m->p == W->p; m++) {
         double t1 = qpu_now();
-        qpu_run(m, qpu_code_am.bus, m->off_unif_am);
+        int gq = qpu_split(m, m->off_unif_am);
+        qpu_start_n(m, qpu_code_am.bus, m->off_unif_am, m->nth);
+        int a = m->r0 + gq * 16, b = m->r0 + m->rows;
+        if (a < b) {                                    /* the ARM's share while the QPUs run */
+            matvec_rows(tail, W, a, b, xq, xd);
+            for (int i = a; i < b; i++) {
+                uint32_t u;
+                memcpy(&u, &tail[i - a], 4);
+                if (u == 0x80000000u) u = 0;            /* -0 as +0 */
+                int32_t k = (int32_t)(u ^ (((int32_t)u >> 31) & 0x7fffffff));
+                if (k > bk || (k == bk && i < br)) { bk = k; br = i; }
+            }
+        }
+        qpu_wait_n(m->nth);
         double t2 = qpu_now();
         uint32_t res[12 * 48];
         memcpy(res, m->g.arm + m->off_am, (size_t)m->nth * 192);
@@ -489,22 +564,61 @@ static int qpu_rows_lists(float *y, const qmat_t *W, const int *r0, const int *r
     return 1;
 }
 
+/* The buffer size qpu_upload_part_n allocates for a part of R rows x K columns. */
+static size_t qpu_part_bytes(int R, int K) {
+    int nb = K / 32, groups = R / 16, nth = groups < QPU_N ? groups : QPU_N;
+    size_t w = (size_t)R * K + 16 * QPU_INFLIGHT * 2 * 4, o = (w + 63) & ~(size_t)63;
+    o += (size_t)R * nb * 4 + (size_t)groups * 128 + (size_t)nth * 64 * 3 + (size_t)nth * 192 + (size_t)QPU_N * 64;
+    return (o + (size_t)groups * 4 + 4095) & ~(size_t)4095;
+}
+
+static void qpu_reserve(int R, int K) {
+    if (qpu_npre == (int)(sizeof qpu_pre / sizeof qpu_pre[0]) ||
+        (qpu_npre && qpu_pre[qpu_npre - 1].size == 0)) return;      /* stopped at the first failure */
+    if (!gbuf_alloc(&qpu_pre[qpu_npre], qpu_part_bytes(R, K))) qpu_pre[qpu_npre].size = 0;
+    qpu_npre++;
+}
+
 /* Every matrix of the model, layers first, then the LM head, until GPU memory runs out. */
 static int qpu_load_model(void) {   /* returns the LM-head rows in GPU memory */
-    int up = 0, total = 0;
+    int up = 0, total = 0, stack = !getenv("Q3QPU_NOSTACK");
+    {   /* reserve every part before any weight is read */
+        sync();
+        FILE *f = fopen("/proc/sys/vm/drop_caches", "w");
+        if (f) { fputs("1", f); fclose(f); }
+        f = fopen("/proc/sys/vm/compact_memory", "w");
+        if (f) { fputs("1", f); fclose(f); }
+        for (int l = 0; l < NL; l++) {
+            if (stack) {
+                qpu_reserve(L[l].wq.rows + L[l].wk.rows + L[l].wv.rows, L[l].wq.cols);
+                qpu_reserve(L[l].wg.rows + L[l].wu.rows, L[l].wg.cols);
+            } else {
+                const qmat_t *ms[5] = {&L[l].wq, &L[l].wk, &L[l].wv, &L[l].wg, &L[l].wu};
+                for (int i = 0; i < 5; i++) qpu_reserve(ms[i]->rows, ms[i]->cols);
+            }
+            qpu_reserve(L[l].wo.rows, L[l].wo.cols);
+            qpu_reserve(L[l].wd.rows, L[l].wd.cols);
+        }
+        for (int done = 0; done < LMH.rows; done += QPU_PART_ROWS)
+            qpu_reserve(LMH.rows - done < QPU_PART_ROWS ? LMH.rows - done : QPU_PART_ROWS, LMH.cols);
+        while (qpu_npre && qpu_pre[qpu_npre - 1].size == 0) qpu_npre--;
+        qpu_use_pre = 1;
+    }
     for (int l = 0; l < NL; l++) {
         const qmat_t *qkv[3] = {&L[l].wq, &L[l].wk, &L[l].wv}, *gu[2] = {&L[l].wg, &L[l].wu};
         /* the matrices that read the same input, stacked: one launch, all 12 QPUs busy (E50k) */
-        if (!getenv("Q3QPU_NOSTACK") && qpu_upload_part_n(qkv, 3, 0, qkv[0]->rows + qkv[1]->rows + qkv[2]->rows)) up += 3;
-        else for (int i = 0; i < 3; i++) up += qpu_upload(qkv[i]) == qkv[i]->rows;
-        if (!getenv("Q3QPU_NOSTACK") && qpu_upload_part_n(gu, 2, 0, gu[0]->rows + gu[1]->rows)) up += 2;
-        else for (int i = 0; i < 2; i++) up += qpu_upload(gu[i]) == gu[i]->rows;
+        if (stack && qpu_upload_part_n(qkv, 3, 0, qkv[0]->rows + qkv[1]->rows + qkv[2]->rows)) up += 3;
+        else if (!stack) for (int i = 0; i < 3; i++) up += qpu_upload(qkv[i]) == qkv[i]->rows;
+        if (stack && qpu_upload_part_n(gu, 2, 0, gu[0]->rows + gu[1]->rows)) up += 2;
+        else if (!stack) for (int i = 0; i < 2; i++) up += qpu_upload(gu[i]) == gu[i]->rows;
         up += qpu_upload(&L[l].wo) == L[l].wo.rows;
         up += qpu_upload(&L[l].wd) == L[l].wd.rows;
         total += 7;
     }
     int head = qpu_upload(&LMH);
-    fprintf(stderr, "q3qpu: %d of %d layer matrices and %d of %d LM-head rows in GPU memory (%.1f MB, %s)\n",
-            up, total, head, LMH.rows, qpu_bytes / 1048576.0, qpu_nmats && qpu_mats[0].g.fd >= 0 ? "CMA" : "gpu_mem");
+    qpu_use_pre = 0;
+    for (int i = qpu_ipre; i < qpu_npre; i++) gbuf_free(&qpu_pre[i]);   /* reserved but unused */
+    fprintf(stderr, "q3qpu: %d of %d layer matrices and %d of %d LM-head rows in GPU memory (%.1f MB, %s, %ld allocations retried)\n",
+            up, total, head, LMH.rows, qpu_bytes / 1048576.0, qpu_nmats && qpu_mats[0].g.fd >= 0 ? "CMA" : "gpu_mem", qpu_retries);
     return head;
 }
