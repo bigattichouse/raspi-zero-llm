@@ -93,6 +93,18 @@ A third kernel (`fused(glist=True)`, 397 instructions) takes its 16-row groups f
 - **E51i: culling pays now.** The cluster scores in VFP short vectors (8 clusters per `vmla` over a transposed copy of the centroids, each sum in the original order; both builds), and in the GPU build the cluster selection as one sort by (score descending, index ascending), the order the scan produces. **GPU build `--cull 0.6`: 3.32 → 4.15 tok/s (241 ms/token), the same tokens as the CPU build's `--cull 0.6`** (the default stays the exact full head, 4.00 tok/s). CPU build `--cull 0.6`: tokens unchanged, 0.75 tok/s (0.80 in an earlier run: noise, or the 2.6 MB copy costing page cache; to recheck). Still to do: an argmax kernel with a per-row mask and a tie check, instead of reading back about 19 ms of logits per token.
 - **Earlier: the CMA fit was fragile.** One run left the last 16,384 head rows out (2.88 tok/s), then three separate allocations needed a retry. Now, on a failed allocation, q3pi drops the page cache and compacts memory (`/proc/sys/vm/compact_memory`) before trying again, up to 3 retries in total. A sturdier fix: allocate every buffer before reading the model file, or fewer, larger buffers in the right order.
 
+## Proposal E52 (needs a decision): an exact wide accumulator instead of the float chain
+
+**Why.** Per 32-weight block the GPU spends about 48 instructions on the integer dot product and about 250 on the three IEEE fp32 steps (scale x xd, x the integer, + the row sum). The float work is about 6x the integer work. The current reference (q3pi's `acc += (scale * xd) * (float)s`) rounds after every step, so the GPU has to reproduce each rounding.
+
+**The change.** Accumulate each row exactly in a wide fixed-point integer and round once at the end:
+
+- `scale * xd` is already exact (both have at most 11 significant bits, E51b); times the block integer (|s| < 2^19) it is an exact product of at most 41 bits.
+- Add the products into a two's-complement accumulator of 3 words (96 bits), aligned to a per-input exponent base (the largest exponent among the blocks). The measured exponent spread of the weight scales within a row is at most 4 (Gemma, 5 matrices); the activation scales add their own spread. A row whose spread does not fit sets the flag and is redone on the ARM, so it stays exact.
+- Per block: 2 `mul24`s, a variable shift across words and a 3-word add with carry: an estimated 25 to 35 instructions instead of about 250. The QPU time per token falls perhaps 2.5x to 3x: **an estimated 6 to 8 tok/s**.
+
+**The catch.** It is more accurate than the current float chain (one rounding of the exact sum instead of 3 per block), but it is a *different reference*. The tokens would differ from the current CPU build's after some point, so **both builds would switch** (on the ARM: `smull`/`umull` 64-bit products and a 3-word add; possibly faster than the VFP chain there too). The bar would be: tokens identical between the two new builds, and KL against the fp32 model at least as good as today's (to measure on x86).
+
 ## Levers left (as of 2026-12-29, at 3.30 tok/s exact; see E51 above for what changed)
 
 Exact (tokens identical):
