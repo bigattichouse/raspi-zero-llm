@@ -31,10 +31,19 @@ class Ops:
 
     def __init__(self, g=None, consts=None):
         self.g = g if g is not None else globals()   # the kernel module's names (py-videocore injects them there)
-        self.last_w = None    # register-file register written by the previous instruction
+        self._lw = set()      # register-file registers written by the previous instruction
         self.consts = consts or {'A': {}, 'B': {}}   # value -> register holding it, per register file
         self.buf = None
         self.nops = 0
+        self.pairs = 0
+
+    @property
+    def last_w(self):
+        return self._lw
+
+    @last_w.setter
+    def last_w(self, v):
+        self._lw = set() if v is None else ({v} if isinstance(v, str) else set(v))
 
     @staticmethod
     def kind(x):
@@ -49,6 +58,9 @@ class Ops:
 
     def _note(self, dst):
         self.last_w = dst.name if self.kind(dst) in ('A', 'B') else None
+
+    def _hazard(self, xs):
+        return any(not isinstance(x, int) and x is not None and x.name in self._lw for x in xs)
 
     def _prep(self, name, a, b):
         """Operands after the constant-register substitution: (ops, literal index, clash index)."""
@@ -106,7 +118,7 @@ class Ops:
         if clash is not None:
             self._mov_now(self.g['r3'], ops[clash])
             ops[clash] = self.g['r3']
-        if self.last_w and any(not isinstance(x, int) and x.name == self.last_w for x in ops):
+        if self._hazard(ops):
             self.g['nop']()
             self.nops += 1
         fn = self.g[name]
@@ -123,7 +135,7 @@ class Ops:
             self.g['ldi'](dst, src if src < 2**31 else src - 2**32, cond=cond)
             self._note(dst)
             return
-        if self.last_w and not isinstance(src, int) and src.name == self.last_w:
+        if self._hazard([src]):
             self.g['nop']()
             self.nops += 1
         self.g['mov'](dst, src, cond=cond, set_flags=sf)
@@ -138,6 +150,86 @@ class Ops:
     def test(self, a, b=0):
         """Set the flags from a - b (Z: equal, N: a < b, values under 2^31)."""
         self('isub', self.g['null'], a, b, sf=True)
+
+    # ---- dual issue: an add-pipe op and a mul-pipe op (imul24, or a plain move) in one instruction ----
+    @staticmethod
+    def _is_add(op):
+        return not (op[0] == 'alu' and op[1] == 'imul24')
+
+    def _simple(self, op):
+        """The op's operands if it needs no extra instruction (no literal load, no clash move)."""
+        if op[0] == 'alu':
+            _, name, dst, a, b, cond, sf = op
+            ops, lit, clash = self._prep(name, a, b)
+            return None if lit is not None or clash is not None else ops
+        _, dst, src, cond, sf = op
+        return None if self.kind(src) == 'lit' else [src]
+
+    def _mul_ok(self, op):
+        if op[0] == 'alu':
+            return op[1] == 'imul24' and op[6] is False
+        return op[4] is False and op[1].name != 'null'
+
+    def _mate(self, ops, info, pick, ready):
+        a_op = ops[pick]
+        cands = [j for j in ready if j != pick]
+        for j in cands:
+            m_op = ops[j]
+            if self._is_add(a_op):
+                if not self._mul_ok(m_op):
+                    continue
+                add, mul = a_op, m_op
+            else:
+                if not self._is_add(m_op) or m_op[0] == 'alu' and m_op[1] == 'imul24':
+                    continue
+                add, mul = m_op, a_op
+                if not self._mul_ok(mul):
+                    continue
+            oa, om = self._simple(add), self._simple(mul)
+            if oa is None or om is None:
+                continue
+            if self._hazard(oa) or self._hazard(om):
+                continue
+            ra, wa = info[pick][0], info[pick][1]
+            rm, wm = info[j][0], info[j][1]
+            if (wa & wm) or (wa & rm) or (wm & ra):   # independent, so either order is right
+                continue
+            regs = [x for x in oa + om if not isinstance(x, int)]
+            A = {x.name for x in regs if self.kind(x) == 'A'}
+            B = {x.name for x in regs if self.kind(x) == 'B'}
+            imms = {x for x in oa + om if isinstance(x, int)}
+            if len(A) > 1 or len(B) + len(imms) > 1:
+                continue
+            dadd = add[2] if add[0] == 'alu' else add[1]
+            dmul = mul[2] if mul[0] == 'alu' else mul[1]
+            if dadd.name == dmul.name or (self.kind(dadd) in ('A', 'B') and self.kind(dadd) == self.kind(dmul)):
+                continue
+            return j
+        return None
+
+    def _emit_pair(self, add, mul):
+        g = self.g
+        if add[0] == 'alu':
+            _, name, dst, a, b, cond, sf = add
+            ops, _, _ = self._prep(name, a, b)
+            if len(ops) == 1:
+                ins = g[name](dst, ops[0], cond=cond, set_flags=sf)
+            else:
+                ins = g[name](dst, ops[0], ops[1], cond=cond, set_flags=sf)
+            dadd = dst
+        else:
+            _, dst, src, cond, sf = add
+            ins = g['mov'](dst, src, cond=cond, set_flags=sf)
+            dadd = dst
+        if mul[0] == 'alu':
+            _, name, dst, a, b, cond, sf = mul
+            ops, _, _ = self._prep(name, a, b)
+            ins.imul24(dst, ops[0], ops[1], cond=cond)
+        else:
+            _, dst, src, cond, sf = mul
+            ins.mov(dst, src, cond=cond)
+        self.pairs += 1
+        self.last_w = [d.name for d in (dadd, dst) if self.kind(d) in ('A', 'B')]
 
     def begin(self, pool=None):
         """pool: scratch registers end() may rename (each to another of the pool), so that two
@@ -240,8 +332,14 @@ class Ops:
         done = set()
         while len(done) < n:
             ready = [j for j in range(n) if j not in done and deps[j] <= done]
-            pick = next((j for j in ready if self.last_w not in info[j][2]), ready[0])
+            pick = next((j for j in ready if not (self._lw & info[j][2])), ready[0])
             op = ops[pick]
+            mate = self._mate(ops, info, pick, ready)
+            if mate is not None:
+                self._emit_pair(ops[pick], ops[mate]) if self._is_add(ops[pick]) else self._emit_pair(ops[mate], ops[pick])
+                done.add(pick)
+                done.add(mate)
+                continue
             if op[0] == 'alu':
                 _, name, dst, a, b, cond, sf = op
                 self(name, dst, a, b, cond, sf)

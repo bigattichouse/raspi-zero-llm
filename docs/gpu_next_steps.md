@@ -1,6 +1,6 @@
 # Next steps for the GPU build (E50g onward)
 
-Plan as of 2026-12-29. Where things stand: q3pi built with `-DQ3_QPU` runs Gemma 3 270M (`gemma-3-270m-it`, Q8_0) on the Pi Zero's 12 QPUs at **3.25 tok/s, tokens identical to the CPU build** (0.63 tok/s: 5.2x; 2.74 at the start of this plan). Everything is on branch `e50-qpu`; details in [`experiments/e50/README.md`](../experiments/e50/README.md), and the tricks compared in [`tricks_cpu_and_gpu.md`](tricks_cpu_and_gpu.md).
+Plan as of 2026-12-29. Where things stand: q3pi built with `-DQ3_QPU` runs Gemma 3 270M (`gemma-3-270m-it`, Q8_0) on the Pi Zero's 12 QPUs at **3.30 tok/s, tokens identical to the CPU build** (0.63 tok/s: 5.2x; 2.74 at the start of this plan). Everything is on branch `e50-qpu`; details in [`experiments/e50/README.md`](../experiments/e50/README.md), and the tricks compared in [`tricks_cpu_and_gpu.md`](tricks_cpu_and_gpu.md).
 
 Order: exact changes first, then lossy (culling) last, as for the CPU build. Each step is a test with a prediction, and is kept only if the tokens stay identical (or, for lossy steps, if the answers hold).
 
@@ -37,7 +37,7 @@ Measured first (`perf`, GPU build): the ARM's own work is about 64 ms per token 
 - Trap: comparing keys by `best - key` overflows (keys span all of int32; the start value is -2^31), and the first test chose wrong tokens. `imax`, then an equality test, fixed it.
 - **Result: 2.75 → 2.90 tok/s (344 ms/token), tokens identical** (5 prompts x 32); read-back 6.5 → 2.1 s over the run.
 
-### E50j: a shorter kernel loop: **done (459 → 403 instructions)**
+### E50j: a shorter kernel loop: **done (459 → 396 instructions)**
 
 Of fmul's 97 instructions, 15 were hazard nops and 14 moves through `r3` to avoid two operands from one register file (fadd: 14 and 11). The `Ops` wrapper now records the soft-float operations between `begin()` and `end()` and:
 
@@ -47,6 +47,7 @@ Of fmul's 97 instructions, 15 were hazard nops and 14 moves through `r3` to avoi
 - Exact: the soft-float test (results and flags), random and real matrices, all bit-identical.
 - 2048x640: 1.46 → 1.28 ms; 16384x640: 9.85 → 8.69 ms.
 - **In q3pi: 2.99 → 3.25 tok/s (307 ms/token), tokens identical** (5 prompts x 32). QPU run time over the test 64.6 → 57.8 s.
+3. **dual issue**: a ready `imul24` or plain move goes on the multiply pipe of an add-pipe instruction when the two are independent, read at most one A and one B register (a small immediate counts as B) and write different files (403 → 396). Few soft-float operations fit the multiply pipe, so the gain is small: 16384x640 8.69 → 8.52 ms; **q3pi 3.30 tok/s (303 ms/token), tokens identical**.
 
 ### E50k: stack the matrices that read the same input: **done**
 

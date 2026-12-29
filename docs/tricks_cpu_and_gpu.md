@@ -31,7 +31,7 @@ The same engine also runs Qwen3-0.6B, Qwen3-1.7B and MiniCPM5-2B. On the Pi Zero
 | CPU, + vocabulary culling 60 % (lossy) | 0.81 tok/s | | 3.2x | no answer changed in 45 prompts |
 | CPU, + culling 30 % (lossy) | 1.03 tok/s | | 4.1x | 33 of 40 answers identical |
 | GPU build, exact (E50f) | 2.74 tok/s | 365 | 11x | identical, 139 of 139 tokens |
-| **GPU build, exact (E50g–k: argmax on the GPU, stacked launches, scheduled loop)** | **3.25 tok/s** | **307** | **13x** | **identical** |
+| **GPU build, exact (E50g–k: argmax on the GPU, stacked launches, scheduled loop)** | **3.30 tok/s** | **303** | **13x** | **identical** |
 
 In the same session the CPU build measured 0.63 tok/s (1,587 ms), so the GPU build is **5.2x the best exact CPU build**. It is also faster than the CPU build with lossy culling at 30 %.
 
@@ -89,7 +89,7 @@ In the same session the CPU build measured 0.63 tok/s (1,587 ms), so the GPU bui
 | Flag and fall back: a denormal, infinity or NaN sets a per-row flag and that row is recomputed on the ARM | exception handling in hardware FPUs; trap to software | Keeps exactness without handling rare cases on the GPU. 0 rows redone so far |
 | Start programs by writing the V3D registers, not through the firmware mailbox | Andrew Holme's GPU_FFT (in the Pi's `hello_fft`) | 1.3 ms → 0.09 to 0.24 ms per launch; a 2048x640 matrix 2.6 → 1.1 ms. 127 launches per token |
 | Fit the loop in the instruction cache (about 512 instructions): constants in registers, short-lived values in accumulators, input checks moved to the ARM | classic cache-fitting of inner loops | 592 → 459 instructions; a 16384x640 matrix 19.1 → 9.85 ms |
-| Instruction scheduling and register-file assignment (list scheduling around read-after-write delays; temporaries split between the two register files by a small constraint search) | compiler back ends (list scheduling, 1970s–80s; register allocation by colouring, Chaitin 1981) | 459 → 403 instructions; 16384x640 9.85 → 8.69 ms; q3pi 2.99 → 3.25 tok/s exact |
+| Instruction scheduling and register-file assignment (list scheduling around read-after-write delays; temporaries split between the two register files by a small constraint search) | compiler back ends (list scheduling, 1970s–80s; register allocation by colouring, Chaitin 1981) | 459 → 396 instructions (with dual issue on the two ALU pipes); 16384x640 9.85 → 8.52 ms; q3pi 2.99 → 3.30 tok/s exact |
 | Argmax on the GPU (each lane keeps its best logit; float order compared as integers) | the sign-magnitude-to-integer key trick for sorting floats | The ARM reads 192 candidates instead of 2 MB per token: 2.75 → 2.90 tok/s exact |
 | Stack matrices that read the same input (q+k+v, gate+up) into one launch | batching; kernel fusion | 54 fewer launches per token, all 12 QPUs busy on k and v: 2.90 → 2.99 tok/s exact |
 | Memory from Linux's CMA pool through the `vcsm-cma` driver (`cma=320M`) instead of a large `gpu_mem` split; large matrices in 12 MB parts | Raspberry Pi kernel's vc_sm_cma driver, as rpi-vcsm uses it | The whole model (291 MB) in GPU-visible memory; the kernel frees it when q3pi exits. `gpu_mem=368` had left the Pi unbootable |
