@@ -76,6 +76,12 @@ A third kernel (`fused(glist=True)`, 397 instructions) takes its 16-row groups f
 - ZynqGPT-885K (ternary core, hashed n-gram table read at 704 bytes per token) on the Pi Zero's CPU: a separate test of capability per byte.
 - Whether the cut-down firmware (`gpu_mem=16`) still runs QPU programs, now that the memory comes from CMA. It would give Linux 48 MB more. Test carefully: a bad boot setting needs the SD card in the PC (`pi/restore_gpu64.sh`).
 
+## Deferred: clocks and the OS image (noted 2026-12-29)
+
+**Clocks (deferred: no extra heat for now).** The Pi Zero runs at stock: ARM 1,000 MHz, GPU core 400 MHz, V3D (the QPUs) 300 MHz, SDRAM 450 MHz (`vcgencmd`); 39 °C idle, 53 °C under the GPU build, never throttled. The GPU build is mostly bound by memory bandwidth, so `sdram_freq`, `core_freq` and `v3d_freq` in `config.txt` are the largest untried lever. Overclocking changes speed only, so the tokens must stay identical, and the exactness tests would confirm that. If it is tried later, raise one clock at a time (e.g. `sdram_freq=500` first), and check temperature, `vcgencmd get_throttled` and identical tokens at each step. It is a boot-config change: keep `pi/restore_gpu64.sh` (SD card in the PC) ready.
+
+**Trimming the OS image: little to gain for speed.** Raspberry Pi OS Lite is already small here: about 80 MB used and 346 MB available before q3pi loads, 13 services running (ssh, NetworkManager, wpa_supplicant, bluetooth, avahi, cron, the systemd basics), all idle during a run, and 2.5 GB of 6.8 GB on disk. Removing bluetooth, avahi, Wi-Fi and cron would free perhaps 10 to 20 MB and a few wake-ups. That is worth it for a dedicated appliance image, but tokens/s is set by GPU bandwidth and q3pi's own ARM work. The one memory win would be the cut-down firmware (`gpu_mem=16`, 48 MB more for Linux), if the QPUs still run under it. That is untested, and also a boot change.
+
 ## Before merging into main
 
 - The GPU build compiles only with `-DQ3_QPU`; the CPU build's code and tokens are unchanged.
