@@ -51,6 +51,34 @@ Four traps, all found because every output is checked:
 - **Timing by polling the whole output was 5x pessimistic** (0.22 GB/s): every poll read 1.3 MB of uncached memory and competed with the QPUs for the bus. Each QPU now writes a 64-byte done row with the run number at the end, and the host polls only that.
 - A hung QPU program leaves the firmware mailbox dead (the clock driver times out in `dmesg`): only a reboot recovers.
 
+### Launch and the ARM's share (E50d, `qpu_direct.py`, `scales.c`)
+
+**Direct launch** (GPU_FFT's method, Andrew Holme): QPU interrupts to the firmware off, L2 and slice caches cleared, request counters reset, then each thread's `SRQUA` and `SRQPC` written; done when the completed count in `SRQCS` equals the thread count. The V3D registers read `0xdeadbeef` until the Driver has powered the block (`enable_qpu`); then IDENT0 is `0x02443356`.
+
+| Test | Mailbox | Direct |
+| --- | --- | --- |
+| Empty program, 1 / 12 QPUs | 1.3 ms | **91 us / 241 us** (from Python; part of it is numpy register writes) |
+| 2048x640 (gate, up) | 2.6 ms | **1.11 ms**, exact (ARM alone: about 7 ms) |
+| 640x2048 (down) | 3.0 to 3.6 ms | **1.23 ms**, exact |
+| 1024x640 (q) | 2.4 ms | 0.70 ms, exact |
+| 256x640 (k, v) | | 0.33 ms, exact |
+| 16384x640 | 9.3 ms | 7.1 ms, **1.48 GB/s** |
+
+Per token, the QPU side is now about 0.1 s for the 18 layers plus about 0.12 s for the full LM head.
+
+**The ARM's share is larger than estimated.** Applying the scales, `acc += h2f(scale) * xd[b] * (float)s` per block in q3pi's order, on the Pi Zero (`scales.c`, 2048x640, outputs compared bit for bit):
+
+| Version | ns per block | Per token (8.4 M blocks) |
+| --- | --- | --- |
+| As q3pi writes it, integers in cached memory | 69 | 0.58 s |
+| fp32 scales in the kernel's interleaved order | 64 | 0.54 s |
+| + four rows per pass, sums in registers (same additions, same order) | **43** | **0.36 s** |
+| The same, integers read from the uncached GPU buffer | 57 | 0.48 s |
+
+The estimate before measuring was 0.1 to 0.2 s. gcc kept the 16 sums in memory, and the in-order ARM11 waits on the VFP's latency (about 8 cycles) at each step. The VFP's issue limit is about 8 to 10 cycles per block, so 43 is not the floor.
+
+**Per token now:** QPU about 0.22 s, ARM about 0.36 to 0.48 s, partly overlapped: about 0.5 to 0.7 s (1.4 to 2 tok/s), against 1.54 s (0.65 tok/s) on the ARM alone.
+
 ## What it means
 
 - **The GPU works on this OS** with the KMS driver off. It roughly matches Idein's published figure for the chip.
@@ -66,7 +94,7 @@ Four traps, all found because every output is checked:
 
 ## Resume here (state on 2026-12-29)
 
-**Done:** E50a (QPU compute works), E50b (bandwidth 1.0 to 1.2 GB/s), E50c (exact int8 kernel at the bandwidth ceiling; see above). **Next:** E50d, the per-token estimate and the launch cost.
+**Done:** E50a (QPU compute works), E50b (bandwidth 1.0 to 1.2 GB/s), E50c (exact int8 kernel at the bandwidth ceiling), E50d step 1 (direct launch: 0.1 to 0.24 ms instead of 1.3 ms). **Next:** the ARM's scale work (0.36 to 0.48 s per token, measured; see "Launch and the ARM's share"), which now sets the per-token time. The table below is the estimate from before step 1.
 
 Per token on Gemma (18 layers x 7 matrices + the LM head = 127 launches), from the E50c numbers:
 
@@ -79,9 +107,9 @@ Per token on Gemma (18 layers x 7 matrices + the LM head = 127 launches), from t
 
 **For E50d**, in order:
 
-1. Launch without the mailbox: write the V3D user-program registers (`SRQPC`, `SRQUA`, `SRQCS`) directly through `/dev/mem` (the V3D block at bus 0x7ec00000, ARM 0x20c00000 on the Pi Zero; possible because the KMS driver is off). VC4CL can do this too. Measure the cost of an empty launch, aiming for microseconds.
+1. **Done (91 to 241 us).** Launch without the mailbox: write the V3D user-program registers (`SRQPC`, `SRQUA`, `SRQCS`) directly through `/dev/mem` (the V3D block at bus 0x7ec00000, ARM 0x20c00000 on the Pi Zero; possible because the KMS driver is off). VC4CL can do this too. Measure the cost of an empty launch, aiming for microseconds.
 2. Fuse matrices that read the same input into one launch (q+k+v, gate+up): 127 launches become 72.
-3. Read back cheaper: check whether a cached buffer plus an invalidate beats the 34 MB of uncached reads; or have the ARM apply the scales block by block as each QPU's done row arrives.
+3. **Measured: the scale work, not the read-back, is the cost** (0.36 s cached, 0.48 s uncached, best version so far). Two exact ways down: hand-scheduled VFP code (ARM11 VFP short-vector mode, LEN = 4 or 8) toward about 10 ns per block; or bit-exact IEEE fp32 multiply and add emulated with integer operations on the QPUs (round to nearest even), so the ARM reads one float per row instead of 34 MB of block integers. Before that: read back cheaper: check whether a cached buffer plus an invalidate beats the 34 MB of uncached reads; or have the ARM apply the scales block by block as each QPU's done row arrives.
 4. Then the q3pi integration: a C host (mailbox ioctl or register launch, `/dev/vcsm-cma` buffers), the weights copied once into a large CMA area (`cma=` in `cmdline.txt`), and tokens checked as identical to the ARM build.
 
 The Pi (Zero W, `pi@192.168.7.2` over the USB gadget; the host's `q3pi-usb` NetworkManager profile is in shared mode):

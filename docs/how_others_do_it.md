@@ -79,6 +79,10 @@ The problem it solves is ours in a different form: a large job (a frame) on a CP
 | --- | --- | --- | --- |
 | General computation on the GPU of a Pi 1/Zero | QPU programs sent through the firmware mailbox, data by VPM DMA and TMU, the KMS driver off | the tools for E50: on this Pi Zero, `sgemm` runs at 8.0 GFLOPS against 0.0285 for numpy on the ARM11 (280x); the QPU float add is not bit-exact, so the plan keeps int8 × int8 on the QPUs and the scaling on the ARM | testing |
 
+### GPU_FFT: direct QPU launch on the Pi 1 / Zero
+
+Andrew Holme's GPU_FFT (in the Raspberry Pi's `hello_fft`) runs FFTs on the VideoCore IV QPUs. Besides the firmware mailbox, it can start programs by writing the V3D user-program registers (`SRQUA`, `SRQPC`) and polling the completed count in `SRQCS`, after turning off the QPU interrupts to the firmware and clearing the caches. E50d uses the same sequence: an empty launch went from 1.3 ms (mailbox) to 91 to 241 us, and a 2048x640 int8 matrix from 2.6 ms to 1.1 ms.
+
 ### CMSIS-NN: int8 kernels for Cortex-M without a vector unit
 
 [CMSIS-NN](https://github.com/ARM-software/CMSIS-NN) by Arm (Apache-2.0) runs int8 networks on Cortex-M4/M7 cores, which have only the 32-bit "DSP" SIMD instructions of ARMv6/ARMv7E-M. Its inner loops read four int8 values as one word, widen them with `SXTB16` (bytes 0 and 2, then 1 and 3 with a rotate) and multiply-accumulate two int16 pairs at once with `SMLAD`.
