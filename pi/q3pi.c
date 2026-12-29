@@ -728,7 +728,8 @@ int main(int argc, char **argv) {
             np, npre / tp, ndec / td, 1000.0 * td / (ndec ? ndec : 1), g_cull);
     if (draftp) fprintf(stderr, ", draft k=%d accepted %.2f per step", kdraft, nsteps ? (double)nacc / nsteps : 0);
 #ifdef Q3_QPU
-    fprintf(stderr, ", QPU calls %ld, rows redone on the ARM %ld", qpu_calls, qpu_flagged);
+    fprintf(stderr, ", QPU calls %ld, rows redone on the ARM %ld; QPU time: x %.1f s, run %.1f s, read-back %.1f s",
+            qpu_calls, qpu_flagged, qpu_t_prep, qpu_t_run, qpu_t_read);
 #endif
     fprintf(stderr, "\n");
     return 0;

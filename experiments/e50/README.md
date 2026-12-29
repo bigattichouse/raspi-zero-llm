@@ -129,9 +129,17 @@ Speed (12 QPUs, direct launch):
 | --- | --- |
 | `gpu_mem=64`: 49 of 127 matrices in GPU memory (42.4 MB), LM head on the ARM | **tokens identical** to the ARM build; 3,528 QPU calls, 0 rows redone on the ARM |
 | Speed | 0.76 tok/s against 0.67 for the ARM build in the same run (1,496 ms/token) |
-| `gpu_mem=368`, for the whole model (302 MB) | **the Pi did not boot** (no USB gadget after 9 minutes). Restore from `config.txt.gpu64` on the SD card |
+| `gpu_mem=368`, for the whole model (302 MB) | **the Pi did not boot** (no USB gadget after 9 minutes); restored from `config.txt.gpu64` with the SD card in the PC (`pi/restore_gpu64.sh`). Do not raise `gpu_mem` that far |
 
-The whole model needs about 302 MB of GPU memory (268 MB of weights, 34 MB of fp32 scales). Ways to need less: fp16 scales decoded on the QPU (exact; saves 25 MB); a CMA pool through the Linux `vcsm-cma` driver instead of `gpu_mem`; or the LM head (168 MB) on the ARM with culling, the layers (about 115 MB) on the QPUs.
+The whole model needs about 302 MB of GPU memory (268 MB of weights, 34 MB of fp32 scales).
+
+**Through CMA instead of `gpu_mem`.** `cma=320M` on the kernel command line (`cmdline.txt`, backup `cmdline.txt.pre-cma`; `gpu_mem` stays 64). Linux keeps the pool for movable pages until something allocates it. `q3qpu.h` allocates through `/dev/vcsm-cma` (one ioctl, `'J'` 0x5a, as Idein's rpi-vcsm does: a dma-buf fd and the bus address). The kernel frees it when the process ends, even on a crash. The mailbox is the fallback. A single 200 MB buffer for the LM head did not allocate, so large matrices are uploaded in parts of 16,384 rows (about 12 MB), and rows that do not fit are computed on the ARM in the same call.
+
+| Test (Pi Zero W, Gemma 3 270M, `--cull 0 --ctx 256`, 2 prompts x 16 tokens) | Result |
+| --- | --- |
+| All 126 layer matrices + 245,760 of 262,144 LM-head rows in CMA (279.6 MB) | **tokens identical** to the ARM build; 9,144 QPU calls, 0 rows redone |
+| Speed | **2.50 tok/s (401 ms/token)** against 0.67 tok/s (1,497 ms) for the ARM build: **3.7x, exact**. Per token: QPUs about 254 ms, read-back 25 ms (2 MB of uncached outputs and flags for the head), the last head part on the ARM about 60 ms |
+| Load | 27 s (copying 280 MB into uncached memory) |
 
 ## What it means
 
@@ -148,7 +156,7 @@ The whole model needs about 302 MB of GPU memory (268 MB of weights, 34 MB of fp
 
 ## Resume here (state on 2026-12-29)
 
-**Done:** E50a (QPU compute works), E50b (bandwidth 1.0 to 1.2 GB/s), E50c (exact int8 kernel at the bandwidth ceiling), E50d (direct launch; ARM scale step measured), **E50e (the whole matrix-vector product on the QPUs, bit-identical, 2048x640 in 1.46 ms)**. **E50f:** the q3pi integration works, tokens identical with 49 of 127 matrices on the QPUs. **The Pi is down:** `gpu_mem=368` did not boot. Restore `config.txt` from `config.txt.gpu64` on the SD card (that file is the GPU mode with `gpu_mem=64`). **Next:** fit the model in less GPU memory (see E50f), then fewer instructions in the loop (459, under the cache's ~512). The table below is the estimate from before E50d.
+**Done:** E50a (QPU compute works), E50b (bandwidth 1.0 to 1.2 GB/s), E50c (exact int8 kernel at the bandwidth ceiling), E50d (direct launch; ARM scale step measured), **E50e (the whole matrix-vector product on the QPUs, bit-identical, 2048x640 in 1.46 ms)**. **E50f:** q3pi with `-DQ3_QPU` gives **2.50 tok/s exact** (tokens identical) on the Pi Zero, with the model in a 320 MB CMA pool. `gpu_mem=368` made the Pi unbootable; it was restored with `pi/restore_gpu64.sh` (`config.txt.gpu64`), and the CMA route replaced it. **Next:** the last LM-head part (fp16 scales on the QPU save 25 MB), a cheaper read-back of the head's flags, fewer instructions in the loop (459, under the cache's ~512), a faster load. The table below is the estimate from before E50d.
 
 Per token on Gemma (18 layers x 7 matrices + the LM head = 127 launches), from the E50c numbers:
 
