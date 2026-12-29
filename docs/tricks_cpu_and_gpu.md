@@ -31,7 +31,8 @@ The same engine also runs Qwen3-0.6B, Qwen3-1.7B and MiniCPM5-2B. On the Pi Zero
 | CPU, + vocabulary culling 60 % (lossy) | 0.81 tok/s | | 3.2x | no answer changed in 45 prompts |
 | CPU, + culling 30 % (lossy) | 1.03 tok/s | | 4.1x | 33 of 40 answers identical |
 | GPU build, exact (E50f) | 2.74 tok/s | 365 | 11x | identical, 139 of 139 tokens |
-| **GPU build, exact (E50g–k: argmax on the GPU, stacked launches, scheduled loop)** | **3.30 tok/s** | **303** | **13x** | **identical** |
+| GPU build, exact (E50g–k: argmax on the GPU, stacked launches, scheduled loop) | 3.30 tok/s | 303 | 13x | identical |
+| **GPU build, exact (E51: exact short multiply, 6-instruction word loop)** | **3.57 tok/s** | **280** | **14x** | **identical** |
 
 In the same session the CPU build measured 0.63 tok/s (1,587 ms), so the GPU build is **5.2x the best exact CPU build**. It is also faster than the CPU build with lossy culling at 30 %.
 

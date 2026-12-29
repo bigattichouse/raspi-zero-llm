@@ -86,15 +86,16 @@ static int gbuf_alloc(gbuf_t *g, size_t size) {
     size = (size + 4095) & ~(size_t)4095;
     g->fd = -1;
     if (gbuf_alloc_cma(g, size)) return 1;
-    if (qpu_cma >= 0) {   /* CMA full of page cache that would not move: drop it once, try again */
-        static int dropped;
-        FILE *f = dropped ? NULL : fopen("/proc/sys/vm/drop_caches", "w");
-        if (f) {
+    if (qpu_cma >= 0) {   /* CMA holding pages that would not move: drop the page cache, compact, retry */
+        static int tries;
+        while (tries < 3) {
+            tries++;
             sync();
-            fputs("1", f);
-            fclose(f);
-            dropped = 1;
-            fprintf(stderr, "q3qpu: CMA allocation failed; dropped the page cache and retried\n");
+            FILE *f = fopen("/proc/sys/vm/drop_caches", "w");
+            if (f) { fputs("1", f); fclose(f); }
+            f = fopen("/proc/sys/vm/compact_memory", "w");
+            if (f) { fputs("1", f); fclose(f); }
+            fprintf(stderr, "q3qpu: CMA allocation of %zu KB failed; dropped caches, compacted, retry %d\n", size >> 10, tries);
             if (gbuf_alloc_cma(g, size)) return 1;
         }
     }

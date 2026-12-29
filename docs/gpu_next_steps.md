@@ -76,7 +76,15 @@ A third kernel (`fused(glist=True)`, 397 instructions) takes its 16-row groups f
 - ZynqGPT-885K (ternary core, hashed n-gram table read at 704 bytes per token) on the Pi Zero's CPU: a separate test of capability per byte.
 - Whether the cut-down firmware (`gpu_mem=16`) still runs QPU programs, now that the memory comes from CMA. It would give Linux 48 MB more. Test carefully: a bad boot setting needs the SD card in the PC (`pi/restore_gpu64.sh`).
 
-## Levers left (as of 2026-12-29, at 3.30 tok/s exact)
+## E51 (branch `e51-gpu-levers`): instruction count is the limit
+
+- **E51a: the bandwidth ceiling, measured again.** Bulk VPM DMA streams only 0.67 GB/s (one engine shared by all QPUs, the same with 1 or 12). But texture-unit streaming with the direct launch reaches **2.30 GB/s on 12 QPUs**: E50b's 1.0 to 1.2 GB/s included the firmware launch and polling. The fused kernel ran at about 1.39 GB/s, so it is **instruction-bound**: a QPU instruction takes 4 clock cycles (16 lanes on a 4-wide ALU), 75 M instructions per second per QPU at 300 MHz. More requests in flight do not help (6: no change; 8: the GPU hangs).
+- **E51b: scale x xd exact in one `mul24`.** The fp16 scale and q3pi's activation scale (rounded to fp16 precision) have at most 11 significant bits each, so their product fits fp32 exactly: no rounding (the host checks that `xd`'s low 13 bits are zero, or the call goes to the ARM). 396 → 364 instructions; **3.47 tok/s, tokens identical**.
+- **E51c: the second multiply on the integer directly**: measured longer (371 instructions: the absolute value, the 41-bit product and the extra sticky cost more than `itof` saves). Not kept.
+- **E51d: 6 instructions per weight word instead of 8**: the TMU load signal rides on the previous word's last instruction, and each word's last add shares an instruction with the next word's first multiply. 364 → 350; 16384x640 7.87 → 7.53 ms; **3.57 tok/s (280 ms/token), tokens identical**.
+- **The CMA fit is still fragile.** One run left the last 16,384 head rows out (2.88 tok/s), then three separate allocations needed a retry. Now, on a failed allocation, q3pi drops the page cache and compacts memory (`/proc/sys/vm/compact_memory`) before trying again, up to 3 retries in total. A sturdier fix: allocate every buffer before reading the model file, or fewer, larger buffers in the right order.
+
+## Levers left (as of 2026-12-29, at 3.30 tok/s exact; see E51 above for what changed)
 
 Exact (tokens identical):
 

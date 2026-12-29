@@ -94,17 +94,20 @@ def fused(asm, argmax=False, glist=False):
     L.block
     mov(tmu1_s, ra2)                    # this block's 16 scales
     iadd(ra2, ra2, rb1, set_flags=False)
-    mov(r2, 0)
-    for j in range(8):
+    mov(r2, 0).mov(r1, 0)
+    nop(sig='load tmu0')
+    for j in range(8):                       # 6 instructions per word (E51d)
         w = ra10 if j % 2 == 0 else ra11
-        nop(sig='load tmu0')
         mov(w, r4).mov(tmu0_s, r0)
-        iadd(r0, r0, rb1, set_flags=False)
-        imul24(r1, w.unpack('8a'), uniform)
+        iadd(r0, r0, rb1, set_flags=False)   # also the gap before reading w
+        iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack('8a'), uniform)   # + the last word's last product
         iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack('8b'), uniform)
         iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack('8c'), uniform)
-        iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack('8d'), uniform)
-        iadd(r2, r2, r1, set_flags=False)
+        if j < 7:
+            iadd(r2, r2, r1, set_flags=False, sig='load tmu0').imul24(r1, w.unpack('8d'), uniform)
+        else:
+            iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack('8d'), uniform)
+    iadd(r2, r2, r1, set_flags=False)
     shl(r2, r2, 8, set_flags=False)
     asr(r2, r2, 8, set_flags=False)
     isub(r2, r2, uniform, set_flags=False)   # the exact block integer
