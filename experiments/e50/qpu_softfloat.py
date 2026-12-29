@@ -519,6 +519,43 @@ def emit_fadd(o, A, B, OUT, FLAG, t, check_inputs=True):
     o('bor', FLAG, FLAG, RF)
 
 
+def emit_fmul_short(o, A, B, OUT, FLAG, t):
+    """A * B when both have at most 11 significant bits (the low 13 mantissa bits zero): an fp16
+    scale times q3pi's activation scale (rounded to fp16 precision). Their 22-bit product fits fp32's
+    24 bits, so it is exact: one mul24, an exponent add and a 1-bit normalization, no rounding (E51b).
+    Zero gives a signed zero; an out-of-range exponent sets FLAG. Inputs zero or normal (checked)."""
+    s, ea, eb, ma, mb, P, top, E, RF = t[:9]
+    o('bxor', s, A, B)
+    o('band', s, s, SIGN)
+    o('shr', ea, A, 23)
+    o('band', ea, ea, 255)
+    o('shr', eb, B, 23)
+    o('band', eb, eb, 255)
+    o('band', ma, A, MANT)
+    o('bor', ma, ma, 0x800000)
+    o('shr', ma, ma, 13)                   # 11 bits, [2^10, 2^11)
+    o('band', mb, B, MANT)
+    o('bor', mb, mb, 0x800000)
+    o('shr', mb, mb, 13)
+    o('imul24', P, ma, mb)                 # [2^20, 2^22), exact
+    o('shr', top, P, 21)                   # 1 when the product is in [2^21, 2^22)
+    o('iadd', E, ea, eb)
+    o('iadd', E, E, top)
+    o('isub', E, E, 127)
+    o('isub', ma, 3, top)                  # shift to bit 23: 3, or 2 when top
+    o('shl', P, P, ma)
+    flag_range(o, E, RF)
+    o('shl', OUT, E, 23)
+    o('band', P, P, MANT)
+    o('bor', OUT, OUT, P)
+    o('bor', OUT, OUT, s)
+    for e in (ea, eb):                     # a zero operand: a signed zero, no range flag
+        o.test(e, 0)
+        o.mov(OUT, s, cond='zs')
+        o.mov(RF, 0, cond='zs')
+    o.mov(FLAG, RF)
+
+
 def temps():
     """Scratch registers for the two sequences: alternate files so pairs rarely clash."""
     return [ra10, rb10, ra11, rb11, ra12, rb12, ra13, rb13, ra14, rb14, ra15, rb15,

@@ -293,6 +293,7 @@ static int qpu_put_x(const int8_t *xq, const float *xd, int nb) {
         memcpy(&d, &xd[b], 4);
         uint32_t e = (d >> 23) & 255;
         if ((d & 0x7fffffffu) && (e == 0 || e == 255)) return 0;
+        if (d & 0x1fffu) return 0;   /* the kernel's scale * xd is exact only for fp16-precision xd (E51b) */
         int32_t sum = 0;
         for (int i = 0; i < 32; i++) { int32_t v = xq[b * 32 + i]; xs[b * 34 + i] = (uint32_t)v; sum += v; }
         xs[b * 34 + 32] = (uint32_t)(128 * sum);

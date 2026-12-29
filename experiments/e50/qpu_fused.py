@@ -21,11 +21,12 @@ from videocore.driver import Driver
 
 from qpu_direct import V3D
 from qpu_gemv import interleave, reference as int_reference
-from qpu_softfloat import Ops, emit_fadd, emit_fmul, fast_temps, load_consts
+from qpu_softfloat import Ops, emit_fadd, emit_fmul, emit_fmul_short, fast_temps, load_consts
 
 NQPU = 12
-SF = int(os.environ.get('E50_SF', 3))   # timing only: how many of the 3 float steps to emit
-INFLIGHT = 4
+SF = int(os.environ.get('E50_SF', 3))
+SHORT1 = os.environ.get('E51_SHORT1', '1') == '1'   # scale * xd exact in one mul24 (E51b)   # timing only: how many of the 3 float steps to emit
+INFLIGHT = int(os.environ.get("E50_INFLIGHT", 4))   # weight requests in flight per QPU
 
 
 @qpu
@@ -114,7 +115,10 @@ def fused(asm, argmax=False, glist=False):
     o.last_w = 'ra25'
     o.begin(pool=[r for r in fm + fa if r.name not in ('r1', 'r2')])
     if SF >= 1:
-        emit_fmul(o, ra25, rb25, ra26, rb28, fm, check_inputs=False)  # scale * xd (inputs checked on the ARM)
+        if SHORT1:
+            emit_fmul_short(o, ra25, rb25, ra26, rb28, fm)              # scale * xd: exact, no rounding
+        else:
+            emit_fmul(o, ra25, rb25, ra26, rb28, fm, check_inputs=False)  # scale * xd (inputs checked on the ARM)
     if SF >= 2:
         emit_fmul(o, ra26, rb26, ra27, ra29, fm, check_inputs=False)  # * the integer
     if SF >= 3:
@@ -261,8 +265,10 @@ def reference(wq, scales, xq, xd):
 
 
 def quantize(x):
+    """As q3pi's quant_act: d = amax / 127 rounded to fp16 precision (10 mantissa bits)."""
     xb = x.reshape(-1, 32)
     d = (np.abs(xb).max(axis=1) / 127).astype(np.float32)
+    d = ((d.view(np.uint32) + 0x1000) & 0xffffe000).view(np.float32)
     q = np.round(xb / np.where(d == 0, 1, d)[:, None]).astype(np.int8).reshape(-1)
     return q, d
 
