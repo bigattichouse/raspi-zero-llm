@@ -4,7 +4,7 @@ A running list, for an article, of the old techniques this project uses or has t
 
 Status: **on** (in the current Raspberry Pi Zero build of `q3pi`), **off** (available, not used by default), **set aside** (tested; wins only on other hardware or not at all).
 
-Last update: 2026-12-29 (E48 complete; E50c: exact int8 kernel on the Pi Zero's GPU).
+Last update: 2026-12-29 (E48 complete; E50f: q3pi on the Pi Zero's GPU, 2.74 tok/s exact). The CPU and GPU builds side by side: [`tricks_cpu_and_gpu.md`](tricks_cpu_and_gpu.md).
 
 ## Number formats and memory
 

@@ -92,6 +92,12 @@ Andrew Holme's GPU_FFT (in the Raspberry Pi's `hello_fft`) runs FFTs on the Vide
 - **Only the experts the router asks for, read once from the SSD.** For mixture-of-experts models only; E24b showed dense streaming from an SD card is 49x slower.
 - **Prefix reuse** (`Reading.h`): text already read is kept on disk, compressed, and a new question that starts the same way goes on from it.
 
+### ZynqGPT-885K: a ternary core with a large lookup memory
+
+[ZynqGPT-885K](https://huggingface.co/Rand0m-Unkn0wn/ZynqGPT-885K) (Rand0m-Unkn0wn, MIT; model card read on 2026-12-29, not yet tested here) takes the other route: train a very small model for the hardware instead of shrinking a large one. It has 884,736 ternary weights ({-1, 0, +1}, BitNet b1.58, about 200 KB), d = 128, ffn 448, 4 query heads and 1 KV head, a 384-token context, and a "looped core" (blocks 1 to 3 reused). It also has a 240 MiB int8 table of hashed 2-gram and skip-gram entries, of which it reads **704 bytes per token** (11 heads x 64 B). It was trained from scratch in about 8.5 A100-hours. The card gives no speeds and no FPGA details, although the name points to a Xilinx Zynq.
+
+For this project: a ternary core needs only additions (good for the AVRs and the QPUs) and would fit the ARM11's caches. 704 bytes per token from a table is cheap even from an SD card (E24b's streaming failed because the whole model was read every token). The limit is quality: it is about 300x smaller than Gemma 3 270M. It would be a separate test of capability per byte, not a speedup for the current models.
+
 ### CMSIS-NN: int8 kernels for Cortex-M without a vector unit
 
 [CMSIS-NN](https://github.com/ARM-software/CMSIS-NN) by Arm (Apache-2.0) runs int8 networks on Cortex-M4/M7 cores, which have only the 32-bit "DSP" SIMD instructions of ARMv6/ARMv7E-M. Its inner loops read four int8 values as one word, widen them with `SXTB16` (bytes 0 and 2, then 1 and 3 with a rotate) and multiply-accumulate two int16 pairs at once with `SMLAD`.
