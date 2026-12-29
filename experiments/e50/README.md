@@ -31,6 +31,26 @@ Two traps, both found because the sums are checked:
 - **`execute` can return before the QPUs finish.** The first run of a program returns when it is done; repeated runs returned after about 2 ms with the sums still wrong (apparently leftover completion interrupts). Timing `execute` alone gave 6 to 8 GB/s, above the LPDDR2's peak, so those figures were discarded. The table times from the start until every sum is correct (polling the output; the poll adds 1 to 3 ms, so the bandwidth is slightly pessimistic).
 - **Set `tmu_noswap`** (as `sgemm.py` does). Without it, repeated runs read through the wrong texture unit and the sums were wrong.
 
+### int8 matrix-vector kernel (E50c, `qpu_gemv.py`, `qpu_gemv_real.py`)
+
+One row per SIMD lane, 16 rows per group, groups spread over the 12 QPUs. The weights are stored once as uint8 (w + 128) and interleaved so that one 64-byte texture request brings 4 weights of each of the 16 rows. Each weight byte comes from the regfile-A unpack (8a to 8d, zero-extended); x arrives as a uniform (the same value in all lanes). `imul24` uses only the low 24 bits, so a negative x acts as x + 2^24. But |sum(x w')| < 32 x 128 x 255 < 2^23, so the block sum's low 24 bits, sign-extended, are exactly sum(x w'); then sum(w x) = sum(x w') - 128 sum(x), with 128 sum(x) as one more uniform per block. No floats, so the result can be exact. The output is one int32 per row and block (what `dot32_i8` gives); the ARM applies the scales.
+
+| Test | Result |
+| --- | --- |
+| Random int8, 16x128 to 16384x640, including all -128 / all 127 weight rows and all -128 activations | **every block integer exact** |
+| Real Gemma 3 270M matrices (layer 0 gate 2048x640, layer 0 and 17 down 640x2048, layer 5 q 1024x640), activations quantized per 32-block as q3pi does | **exact**, 143,360 blocks x 3 activation sets |
+| Speed, 16384x640 (10.5 MB), timed until every QPU has written its done row | **9.3 ms, 1.1 GB/s**: the streaming ceiling of E50b. Removing the uniform stream (x = 3, wrong sums) does not change it: memory bound |
+| Speed, Gemma-sized matrices | 2048x640: 2.6 ms; 1024x640: 2.4 ms; 640x2048: 3.0 to 3.6 ms. The ARM: about 7 ms for 2048x640 (1.54 s per 285 MB token) |
+| Fixed cost per launch | **1.3 ms** through the firmware mailbox (empty program, 1 or 12 QPUs). The Python host work (x stream, copy, sentinel fill) was another 1.3 ms; it would be microseconds in C |
+| Reading the block integers back | 2.5 ms for 2048x640 from Python (uncached memory). For a whole token the block integers are 34 MB (4 bytes per 32 weights) |
+
+Four traps, all found because every output is checked:
+
+- **The driver splits the uniform array into `n_threads` equal parts** (`uniforms.addresses().reshape(n_threads, -1)`). With a 12-row array and 2 threads, thread 1 got row 6 (zeros) and read address 0. The array must have exactly one row per thread.
+- **`setup_dma_store_stride` from several QPUs at once, outside the mutex, hangs the GPU** (one QPU is fine). The VPM DMA setup is shared: write it only inside the mutex. With a variable stride it also uses `r0` as scratch.
+- **Timing by polling the whole output was 5x pessimistic** (0.22 GB/s): every poll read 1.3 MB of uncached memory and competed with the QPUs for the bus. Each QPU now writes a 64-byte done row with the run number at the end, and the host polls only that.
+- A hung QPU program leaves the firmware mailbox dead (the clock driver times out in `dmesg`): only a reboot recovers.
+
 ## What it means
 
 - **The GPU works on this OS** with the KMS driver off. It roughly matches Idein's published figure for the chip.
@@ -41,25 +61,34 @@ Two traps, both found because the sums are checked:
 ## Plan
 
 1. QPU read bandwidth: **done**, about 1.0 to 1.2 GB/s; worth going on.
-2. int8 GEMV kernel on the QPUs: weights stored as uint8 (w + 128) so the QPU's 8-bit unpack can read them, corrected exactly by 128 × sum(x); per-block int32 dot products written back; the ARM applies the scales. Check bit for bit against `dot32_i8`.
+2. int8 GEMV kernel on the QPUs: **done**, exact, 1.1 GB/s on large matrices, 1.3 ms per launch. weights stored as uint8 (w + 128) so the QPU's 8-bit unpack can read them, corrected exactly by 128 × sum(x); per-block int32 dot products written back; the ARM applies the scales. Check bit for bit against `dot32_i8`.
 3. In q3pi: weights in GPU-visible memory (the model is larger than `gpu_mem`; the QPU can read any SDRAM bus address, so the question is pinning or copying the weights to physically contiguous memory), the ARM and QPUs working in parallel.
 
-## Resume here (state on 2026-12-28)
+## Resume here (state on 2026-12-29)
 
-**Done:** E50a (QPU compute works), E50b (bandwidth 1.0 to 1.2 GB/s). **Next:** E50c, the int8 matrix-vector kernel.
+**Done:** E50a (QPU compute works), E50b (bandwidth 1.0 to 1.2 GB/s), E50c (exact int8 kernel at the bandwidth ceiling; see above). **Next:** E50d, the per-token estimate and the launch cost.
+
+Per token on Gemma (18 layers x 7 matrices + the LM head = 127 launches), from the E50c numbers:
+
+| Part | Estimate |
+| --- | --- |
+| Streaming the weights at 1.1 GB/s | 0.09 s for the layers (100 MB) + 0.15 s for the full LM head (168 MB); less with `--cull` |
+| Mailbox launches, 127 x 1.3 ms | **0.17 s**: as large as the layers' streaming. The first thing to remove |
+| ARM: read 34 MB of block integers and apply 8.4 M scales | 0.1 to 0.3 s; it can overlap the QPUs only if the next matrix does not depend on this one (q, k, v together; gate and up together) |
+| Against the ARM alone | 1.54 s (0.65 tok/s); `--cull 0.6`: 1.23 s |
+
+**For E50d**, in order:
+
+1. Launch without the mailbox: write the V3D user-program registers (`SRQPC`, `SRQUA`, `SRQCS`) directly through `/dev/mem` (the V3D block at bus 0x7ec00000, ARM 0x20c00000 on the Pi Zero; possible because the KMS driver is off). VC4CL can do this too. Measure the cost of an empty launch, aiming for microseconds.
+2. Fuse matrices that read the same input into one launch (q+k+v, gate+up): 127 launches become 72.
+3. Read back cheaper: check whether a cached buffer plus an invalidate beats the 34 MB of uncached reads; or have the ARM apply the scales block by block as each QPU's done row arrives.
+4. Then the q3pi integration: a C host (mailbox ioctl or register launch, `/dev/vcsm-cma` buffers), the weights copied once into a large CMA area (`cma=` in `cmdline.txt`), and tokens checked as identical to the ARM build.
 
 The Pi (Zero W, `pi@192.168.7.2` over the USB gadget; the host's `q3pi-usb` NetworkManager profile is in shared mode):
 
 - **Left in GPU mode**: `vc4-kms-v3d` commented out, `gpu_mem=64`; normal configuration in `/boot/firmware/config.txt.pre-qpu`. Linux has about 298 MB in this mode.
 - Python venv `~/qv` (system NumPy 2.2.4) with py-videocore (`~/py-videocore`, from source) and rpi-vcsm (`~/rpi-vcsm`, from source). Patched in the venv: `~/qv/lib/python3.13/site-packages/videocore/driver.py` line 207 (`np.asarray`). QPU programs run as root: `sudo ~/qv/bin/python script.py`.
-- Scripts in `~/q3`: `qpu_bw.py` (kernel; its own timing is not reliable for repeated runs, see above) and `probe3.py` = `qpu_bw_poll.py` here (times until every sum is correct). `~/q3` also holds the ARM engine builds (`q3pi` = current main with the Gemma cull default) and the earlier run logs.
-- CMA pool: 64 MB total, about 30 MB free after boot.
+- Scripts in `~/q3`: `qpu_bw.py`, `probe3.py` (= `qpu_bw_poll.py`), `qpu_gemv.py`, `qpu_gemv_real.py` (`sudo ~/qv/bin/python qpu_gemv_real.py gemma-3-270m-q8.q3pi`), `launch.py` (launch and host costs). The ARM engine builds and the model are there too.
+- The Driver's buffer pool holds about 20 MB: 24576x640 did not fit. The CMA pool is 64 MB, about 30 MB free after boot.
 
-**For E50c**, in order:
-
-1. A QPU kernel for one weight matrix: each QPU takes a block of rows; per 32-weight block, unpack 4 uint8 per word (regfile A unpack modes 8a to 8d), `mul24` by the activations (int8, also offset or sign-handled), accumulate int32, write one int32 per block. Correct the offset exactly: sum((w + 128) x) = sum(w x) + 128 sum(x).
-2. Check every block integer against `dot32_i8` on the ARM, bit for bit, on random data and on one real Gemma matrix.
-3. Time it with the polling method; compare with 1.0 to 1.2 GB/s.
-4. Only then: the memory layout for the whole model (larger CMA via `cma=` in `cmdline.txt`, weights copied in at start-up) and the integration in q3pi (ARM applies the scales while the QPUs stream the next matrix).
-
-Open questions: whether the cut-down firmware (`gpu_mem=16`, `start_cd.elf`) can still run QPU programs (it would give Linux the most RAM); why repeated `execute` calls return early (leftover interrupts?), which matters once the kernel runs per matrix, 100+ times per token.
+Open questions: whether the cut-down firmware (`gpu_mem=16`, `start_cd.elf`) can still run QPU programs (it would give Linux the most RAM). The early return of repeated `execute` calls (E50b) did not come back with the done-row timing; its cause is not known.

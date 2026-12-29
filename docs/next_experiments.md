@@ -211,7 +211,7 @@ The VideoCore IV's 12 QPUs are idle on a headless Zero. Details and resume notes
 | --- | --- | --- |
 | E50a | QPU compute works on this OS (KMS driver off, py-videocore + rpi-vcsm) | **works**: sgemm 8.0 GFLOPS against 0.0285 on the ARM11; QPU float add not bit-exact |
 | E50b | QPU streaming read bandwidth | 1 to 2 GB/s. **Measured: 1.0 to 1.2 GB/s** on 12 QPUs (0.50 on one): a ceiling of about 5x to 6x per token |
-| E50c | int8 matrix-vector kernel on the QPUs (uint8 w + 128, `mul24`, int32 block sums), scales on the ARM | bit-identical block integers; 0.3 to 0.5 s per token on Gemma with the full LM head |
+| E50c | int8 matrix-vector kernel on the QPUs (uint8 w + 128, `mul24`, int32 block sums), scales on the ARM | bit-identical block integers; 0.3 to 0.5 s per token on Gemma with the full LM head. **Measured: exact** on random and real Gemma matrices; **1.1 GB/s** on a 10 MB matrix (the ceiling), but **1.3 ms per mailbox launch**: 2048x640 takes 2.6 ms against about 7 ms on the ARM. With 127 launches a token, about 0.4 to 0.7 s per token until the launch cost is removed |
 | E50d | Weights in contiguous GPU-visible memory (larger CMA pool), ARM and QPUs in parallel, in q3pi | tokens identical to the ARM build |
 
 ## Order of work

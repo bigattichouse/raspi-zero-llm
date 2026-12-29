@@ -4,7 +4,7 @@ A running list, for an article, of the old techniques this project uses or has t
 
 Status: **on** (in the current Raspberry Pi Zero build of `q3pi`), **off** (available, not used by default), **set aside** (tested; wins only on other hardware or not at all).
 
-Last update: 2026-12-28 (E48 complete; E50 GPU test started).
+Last update: 2026-12-29 (E48 complete; E50c: exact int8 kernel on the Pi Zero's GPU).
 
 ## Number formats and memory
 
@@ -39,7 +39,7 @@ Last update: 2026-12-28 (E48 complete; E50 GPU test started).
 
 | Trick | Origin | What it does here | Status | Measured effect |
 | --- | --- | --- | --- | --- |
-| General-purpose computing on the GPU | VideoCore IV QPUs (2012); py-videocore / Idein | The Pi Zero's 12-core GPU, idle in a headless board, for the matrix kernel (E50) | testing (branch `e50-qpu`) | fp32 matrix multiply 8.0 GFLOPS against 0.0285 on the ARM11 (280x). Streaming read 1.0–1.2 GB/s on 12 QPUs: a ceiling of about 5–6x per token for the int8 kernel |
+| General-purpose computing on the GPU | VideoCore IV QPUs (2012); py-videocore / Idein | The Pi Zero's 12-core GPU, idle in a headless board, for the matrix kernel (E50) | testing (branch `e50-qpu`) | fp32 matrix multiply 8.0 GFLOPS against 0.0285 on the ARM11 (280x). Streaming read 1.0–1.2 GB/s. The int8 matrix-vector kernel is exact (integer only) and streams at 1.1 GB/s, but each launch through the firmware costs 1.3 ms |
 
 ## Visibility and level of detail (from game engines)
 
@@ -66,3 +66,5 @@ Last update: 2026-12-28 (E48 complete; E50 GPU test started).
 | --- | --- | --- | --- | --- |
 | Band rendering with double buffering | Pip3D (ESP32-S3 3D engine); tiled renderers | Overlap reading the next weights with computing the current ones (E47a) | planned | — |
 | Binary angles | Pip3D; 1980s games (BAMs) | Angles as integers that wrap for free; RoPE without range reduction (E47b) | planned | — |
+
+| Modular arithmetic to stretch a short multiplier | two's-complement wrap-around; residue tricks in 1960s–70s machines | The QPU's `mul24` uses only 24 bits, so a negative int8 x acts as x + 2^24. A block sum is under 2^23, so its low 24 bits, sign-extended, are exact; unsigned weights (w + 128) are corrected by 128 × sum(x) | on (in the E50c kernel) | Exact block integers on real Gemma matrices; no floats on the GPU |
