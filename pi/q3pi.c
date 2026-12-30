@@ -50,10 +50,10 @@ typedef struct {
     qmat_t wq, wk, wv, wo, wg, wu, wd;
 } layer_t;
 
-static int GEMMA, NOQKN, UNTIED, D, NL, NH, NKV, HD, FF, V, WINDOW, STOP0, STOP1, QD, KVD, NCLU;
+static int GEMMA, NOQKN, UNTIED, MORSE, D, NL, NH, NKV, HD, FF, V, WINDOW, STOP0, STOP1, QD, KVD, NCLU;
 static float ROPE_L, ROPE_G, ASCALE;
 static const int32_t *TOK_OF, *POS_OF, *CSTART;
-static const float *CENT, *LN_FINAL;
+static const float *CENT, *LN_FINAL, *LN_UNIT;
 static qmat_t EMB, LMH;
 static layer_t *L;
 
@@ -79,7 +79,7 @@ static void load(const char *path) {
     if (memcmp(base, "Q3PI", 4)) { fprintf(stderr, "error: not a q3pi file\n"); exit(1); }
     int32_t h[12];
     memcpy(h, base + 4, sizeof h);
-    GEMMA = h[1] & 1; NOQKN = (h[1] >> 1) & 1; UNTIED = (h[1] >> 2) & 1;   /* header flags */
+    GEMMA = h[1] & 1; NOQKN = (h[1] >> 1) & 1; UNTIED = (h[1] >> 2) & 1; MORSE = (h[1] >> 3) & 1;   /* header flags */
     D = h[2]; NL = h[3]; NH = h[4]; NKV = h[5]; HD = h[6]; FF = h[7]; V = h[8];
     WINDOW = h[9]; STOP0 = h[10]; STOP1 = h[11];
     float fl[3];
@@ -98,6 +98,7 @@ static void load(const char *path) {
     EMB = take_q(V, D);
     LMH = UNTIED ? take_q(V, D) : EMB;   /* the converter writes a separate head only when it is not tied */
     LN_FINAL = take_f(D);
+    if (MORSE) LN_UNIT = take_f(D);   /* morsel: a second norm's weights, then the vector to unit length */
     L = calloc(NL, sizeof(layer_t));
     for (int l = 0; l < NL; l++) {
         layer_t *y = &L[l];
@@ -259,6 +260,16 @@ static void rmsnorm(float *o, const float *x, const float *w, int n) {
     }
 #endif
     for (int i = 0; i < n; i++) o[i] = (x[i] * r) * w[i];
+}
+
+/* morsel (G2): the head reads F.normalize(norm2(h)): times the second norm's weights (its 1/rms
+ * cancels in the unit vector), then to unit length (torch: x / max(|x|, 1e-12)). The head scale
+ * (x8) is folded into the head weights by the converter. */
+static void unit_head_input(float *x) {
+    float ss = 0.0f;
+    for (int i = 0; i < D; i++) { x[i] *= LN_UNIT[i]; ss += x[i] * x[i]; }
+    float r = 1.0f / fmaxf(sqrtf(ss), 1e-12f);
+    for (int i = 0; i < D; i++) x[i] *= r;
 }
 
 /* Block-32 int8 activation: q = round(x / d), d = amax / 127 at fp16 precision. */
@@ -789,10 +800,10 @@ static void state_alloc(void) {
 }
 
 /* ---------- two models in one process: the globals are swapped ---------- */
-#define MODEL_FIELDS(F) F(int, GEMMA) F(int, NOQKN) F(int, UNTIED) F(int, D) F(int, NL) F(int, NH) F(int, NKV) F(int, HD) F(int, FF) F(int, V) \
+#define MODEL_FIELDS(F) F(int, GEMMA) F(int, NOQKN) F(int, UNTIED) F(int, MORSE) F(int, D) F(int, NL) F(int, NH) F(int, NKV) F(int, HD) F(int, FF) F(int, V) \
     F(int, WINDOW) F(int, STOP0) F(int, STOP1) F(int, QD) F(int, KVD) F(int, NCLU) F(float, ROPE_L) F(float, ROPE_G) \
     F(float, ASCALE) F(const int32_t *, TOK_OF) F(const int32_t *, POS_OF) F(const int32_t *, CSTART) \
-    F(const float *, CENT) F(const float *, LN_FINAL) F(qmat_t, EMB) F(qmat_t, LMH) F(layer_t *, L) \
+    F(const float *, CENT) F(const float *, LN_FINAL) F(const float *, LN_UNIT) F(qmat_t, EMB) F(qmat_t, LMH) F(layer_t *, L) \
     F(float *, X) F(float *, Hb) F(float *, Q) F(float *, K) F(float *, Vv) F(float *, ATT) F(float *, O) \
     F(float *, G) F(float *, U) F(float *, SC) F(float *, Kc) F(float *, Vc) F(float *, LOG) F(float *, CS) \
     F(int8_t *, XQ) F(float *, XD)
@@ -959,7 +970,7 @@ static int lm_argmax(const float *hn, const int8_t *xq, const float *xd) {
 /* n tokens at positions pos0 .. pos0+n-1 (n <= KMAX), causal. out[t] = the greedy
  * token after position pos0+t. Each weight row is read once for all n positions. */
 static void step_multi(const int *toks, int n, int pos0, int *out) {
-    float sc_emb = GEMMA ? sqrtf((float)D) : 1.0f;
+    float sc_emb = GEMMA && !MORSE ? sqrtf((float)D) : 1.0f;   /* morsel feeds inputs_embeds: no scale */
     for (int t = 0; t < n; t++) {
         const uint8_t *row = EMB.p + (size_t)POS_OF[toks[t]] * (D / 32) * 34;
         for (int b = 0; b < D / 32; b++) {
@@ -1054,6 +1065,7 @@ static void step_multi(const int *toks, int n, int pos0, int *out) {
     }
     if (!out) return;   /* the caller does not need the next tokens: no LM head (E53) */
     for (int t = 0; t < n; t++) rmsnorm(Hb + (size_t)t * D, X + (size_t)t * D, LN_FINAL, D);
+    if (MORSE) for (int t = 0; t < n; t++) unit_head_input(Hb + (size_t)t * D);
     if (n > 1 && g_cull <= 0) {
         /* batched LM head: one read of the head for all n positions */
         QA(Hb, D);
