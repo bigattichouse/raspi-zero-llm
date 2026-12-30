@@ -76,6 +76,14 @@ calls; add the two on the ARM in 128 bits, aligned, and round once. The result i
 rounded sum as `exact_row`, so tokens stay identical. Cost: two passes over `down_proj` for about 6 %
 of its calls, against about 43 ms of ARM work per step now.
 
+**First step, exact (2026-12-30):** `exact_row_big` (the general 512-bit path the flagged rows take)
+stops each carry or borrow once it is gone, and takes the top 64 bits with word operations. Bit-identical
+to the old function on 3,000,000 random cases (wide spreads, cancellation, subnormal and overflowing
+results; x86 test harness linking both versions); G2 symbols identical on x86 and on the Pi. Pi GPU build:
+31-symbol prompt + 64: 5.87 → **6.20 sym/s**; 5 prompts × 180: 4.45 → **4.66 sym/s**. The flagged rows
+still cost about 37 ms a step: they are redone one row at a time (about 45 µs a row). The two-range
+kernel (above) is the real fix.
+
 ## Next (not done)
 
 1. Profile one step (QPU run, read-back, ARM attention, flagged rows) at short and long context.

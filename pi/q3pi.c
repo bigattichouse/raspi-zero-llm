@@ -435,16 +435,18 @@ static float exact_row_big(const int64_t *q, const int *e, int n) {
         sh[2] = b ? limb[1] >> (32 - b) : 0;
         sh[3] = 0;
         uint64_t c = 0;
-        if (q[i] > 0) {
+        if (q[i] > 0) {   /* E59: stop once the carry is gone past the term's own words (the same sum) */
             for (int k = 0; k < 16 - w; k++) {
                 c += (uint64_t)acc[w + k] + (k < 4 ? sh[k] : 0);
                 acc[w + k] = (uint32_t)c; c >>= 32;
+                if (k >= 2 && !c) break;
             }
         } else {
             int64_t br = 0;
             for (int k = 0; k < 16 - w; k++) {
                 int64_t t = (int64_t)acc[w + k] - (k < 4 ? sh[k] : 0) + br;
                 acc[w + k] = (uint32_t)t; br = t < 0 ? -1 : 0;
+                if (k >= 2 && !br) break;
             }
         }
     }
@@ -459,10 +461,13 @@ static float exact_row_big(const int64_t *q, const int *e, int n) {
     /* the top 64 bits, the rest as a sticky bit in bit 0 */
     int tb = 31 - __builtin_clz(acc[topw]) + 32 * topw;     /* top bit index */
     int lo = tb - 62;                                        /* keep bits lo .. tb (63 bits) */
-    uint64_t mag = 0;
-    int sticky = 0;
-    for (int bit = tb; bit >= (lo > 0 ? lo : 0); bit--) mag = (mag << 1) | ((acc[bit / 32] >> (bit % 32)) & 1);
-    for (int bit = (lo > 0 ? lo : 0) - 1; bit >= 0 && !sticky; bit--) sticky = (acc[bit / 32] >> (bit % 32)) & 1;
+    /* bits lo .. tb with word operations (E59; the same bits as one at a time) */
+    int l0 = lo > 0 ? lo : 0, wl = l0 / 32, bl = l0 % 32;
+    uint64_t w0 = acc[wl], w1 = wl + 1 < 16 ? acc[wl + 1] : 0, w2 = wl + 2 < 16 ? acc[wl + 2] : 0;
+    uint64_t mag = (w0 >> bl) | (w1 << (32 - bl)) | (bl ? w2 << (64 - bl) : 0);
+    if (tb - l0 < 63) mag &= (2ull << (tb - l0)) - 1;
+    int sticky = bl ? (acc[wl] & ((1u << bl) - 1)) != 0 : 0;
+    for (int k = 0; k < wl && !sticky; k++) sticky = acc[k] != 0;
     int e2 = ebase + (lo > 0 ? lo : 0);
     if (sticky) { mag = (mag << 1) | 1; e2--; }             /* below every rounding position */
     return round_f32(neg, mag, e2);
