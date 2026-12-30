@@ -24,6 +24,8 @@ The same engine also runs Qwen3-0.6B, Qwen3-1.7B and MiniCPM5-2B. On the Pi Zero
 
 ## The result
 
+For comparison: **llama.cpp** on the same board (master `6790357d4`, Gemma 3 270M Q8_0, 1 thread) gets **0.25 tok/s decode, 0.75 tok/s prompt**: the plain-C starting point below. On this chip it runs its generic scalar Q8_0 loop, a 256 KB fp16 table and the per-block float chain, and it has no backend for this GPU ([`llamacpp_baseline.md`](../experiments/e50/llamacpp_baseline.md)).
+
 | Build | Decode | ms/token | vs plain C | Tokens |
 | --- | --- | --- | --- | --- |
 | CPU, plain C | 0.25 tok/s | 4,008 | 1.0x | reference |
