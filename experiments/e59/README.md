@@ -55,6 +55,27 @@ octaves** of block scale within one vector (p99 23, mean 7.6), against at most 1
 spread does not fit the 64-bit exact sum is flagged, and every row of that product is redone on the
 ARM (exact, slower). The weights are not the cause (row scale spread ≤ 5, as stock).
 
+## Where a G2 step goes (GPU build, 31-symbol prompt + 64)
+
+Stock Gemma 3 270M with the same build and settings, for comparison (19-token prompt + 64):
+
+| Per decode step | Stock Gemma | G2 |
+| --- | --- | --- |
+| decode | 226 ms (4.42 tok/s) | 173 ms (5.79 sym/s) |
+| QPU run | ~122 ms (includes the 262k-row head) | ~78 ms |
+| read-back **including flagged rows redone on the ARM** | ~7 ms (0 rows redone) | **~50 ms** (~750 rows) |
+
+So about 43 ms of a G2 step is the flagged `down_proj` rows. Without them: about 130 ms, **~7.7 sym/s**
+at short context (an estimate). That makes the flagged rows the first lever, then attention for long
+contexts.
+
+**An exact route for the wide vectors (proposal):** split the input blocks of a wide vector into two
+exponent ranges, each inside the 64-bit window; run the kernel once per range with the other range's
+blocks set to zero, and have it return the raw 64-bit accumulators (not the rounded float) for these
+calls; add the two on the ARM in 128 bits, aligned, and round once. The result is the same correctly
+rounded sum as `exact_row`, so tokens stay identical. Cost: two passes over `down_proj` for about 6 %
+of its calls, against about 43 ms of ARM work per step now.
+
 ## Next (not done)
 
 1. Profile one step (QPU run, read-back, ARM attention, flagged rows) at short and long context.
@@ -63,5 +84,4 @@ ARM (exact, slower). The weights are not the cause (row scale spread ≤ 5, as s
    the rounded sum: needs a proof per row, not a guess).
 3. Attention on the QPUs, or the E17/E18 attention levers (zero overdraw exact-enough; int8 for old
    context) for long Morse contexts.
-4. Read-back cost: 59 ms per symbol is more than stock Gemma's share; check the 4-row head and the
-   number of launches.
+4. ~~Read-back cost~~: explained above (the flagged rows are inside the read-back timer).
