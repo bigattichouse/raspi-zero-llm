@@ -51,7 +51,7 @@ The two rows differ by less than this measurement resolves: with x86's default F
 
 The float-chain row measures the arithmetic llama.cpp uses, inside q3pi. llama.cpp itself was not scored. Most of the remaining KL comes from Q8_0 quantization of weights and activations, which both engines share.
 
-**`--cull 0.6`** (q3pi, opt-in) scores only the most likely 60 % of the vocabulary, by cluster. It changed no answer in 85 prompts tested: 40 chat prompts x 64 tokens, and 45 earlier prompts. Lower fractions change answers (0.3: 31 of 40 identical).
+**`--cull 0.6`** (q3pi, opt-in) scores only the most likely 60 % of the vocabulary, by cluster. With the Pi's arithmetic it changed 1 of 40 chat prompts (x 64 tokens; the changed answer is wrong) and none of 45 earlier prompts; task scores moved by +0.2 (ARC-Easy) and −0.6 (HellaSwag) points, inside their 95 % intervals (E58). Lower fractions change answers (0.3: 31 of 40 identical).
 
 ## Why the gap
 

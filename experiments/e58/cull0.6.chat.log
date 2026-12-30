@@ -1,2 +1,2 @@
 loaded pi/gemma-3-270m-q8.q3pi: gemma3 D=640 layers=18 V=262144 in 0.02 s
-prompts 40: prompt 225.4 tok/s, decode 73.82 tok/s (13.5 ms/token), cull 0.60
+prompts 40: prompt 190.8 tok/s, decode 66.91 tok/s (14.9 ms/token), cull 0.60

@@ -1,66 +1,50 @@
 # Answers that differ: cull0.4 against exact
 
-## 4. List three uses for baking soda around the house.
-
-**exact:** Here are three uses for baking soda:
-
-1.  **Cleaning:** Baking soda is a powerful cleaning agent. It can help remove stains, grime, and dirt from surfaces, such as countertops, floors, and appliances.
-2.  **Deodorizing:** Baking soda is a natural deodorizer. It helps
-
-**cull0.4:** Here are three uses for baking soda:
-
-1. **Cleaning:** Baking soda is a powerful cleaning agent. It can help remove grease, grime, and stains from surfaces, ovens, and other appliances.
-2. **Deodorizing:** Baking soda is a natural deodorizer that helps to eliminate odors in the air
-
 ## 5. How do I reverse a string in Python?
 
-**exact:** You can reverse a string in Python using the `reverse()` method. Here's how:
+**exact:** ```python
+def reverse_string(input_string):
+  """
+  Reverses a string.
 
-```python
-string = "Hello, world!"
-reversed_string = string[::-1]
-print(reversed_string)
-```
+  Args:
+    input_string: The string to be reversed.
 
-**Explanation:**
+  Returns:
+    The reversed string.
+  """
+  return input_string[::-1]  # Uses slicing
 
-*   `[::-1]` is a slicing technique that
+**cull0.4:** ```python
+def reverse_string(input_string):
+  """
+  Reverses a string.
 
-**cull0.4:** You can reverse a string in Python using the `reverse()` method. Here's how:
+  Args:
+    input_string: The string to be reversed.
 
-```python
-string = "Hello, world!"
-reversed_string = string.reverse()
-print(reversed_string)
-```
+  Returns:
+    The reversed string.
+  """
+  return input_string.zfill(len(input
 
-This code will output:
+## 27. Name five animals that live in the Arctic.
 
-```
-reversed_string = "dlrow
+**exact:** Here are five animals that live in the Arctic:
 
-## 12. Write a SQL query that counts the rows in a table called orders.
+1.  **Polar Bear**
+2.  **Arctic Fox**
+3.  **Arctic Tern**
+4.  **Arctic Hare**
+5.  **Arctic Whale**<end_of_turn>
 
-**exact:** ```sql
-SELECT COUNT(*)
-FROM orders;
-```
+**cull0.4:** Here are five animals that live in the Arctic:
 
-**Explanation:**
-
-*   `SELECT COUNT(*)`: This is the core of the query. `COUNT(*)` counts all rows in the `orders` table.
-*   `FROM orders`: This specifies the table from which to retrieve the data.
-
-**cull0.4:** ```sql
-SELECT COUNT(*)
-FROM orders;
-```
-
-**Explanation:**
-
-*   `SELECT COUNT(*)`: This is the core of the query. `COUNT(*)` counts all rows in the table `orders`.
-*   `FROM orders`: This specifies the table from which to count the rows.
-
+1. **Polar Bear**
+2. **Arctic Fox**
+3. **Arctic Tern**
+4. **Arctic Hare**
+5. **Arctic Whale**<end_of_turn>
 
 ## 38. How do vaccines work?
 

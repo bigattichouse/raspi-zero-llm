@@ -30,7 +30,7 @@ For comparison: **llama.cpp** on the same board (master `6790357d4`, Gemma 3 270
 | --- | --- | --- | --- | --- |
 | CPU, plain C | 0.25 tok/s | 4,008 | 1.0x | reference |
 | CPU, all exact tricks (E48) | 0.65 tok/s | 1,537 | 2.61x | identical |
-| CPU, + vocabulary culling 60 % (lossy) | 0.81 tok/s | | 3.2x | no answer changed in 45 prompts |
+| CPU, + vocabulary culling 60 % (lossy) | 0.81 tok/s | | 3.2x | no answer changed in 45 prompts; 1 of 40 chat prompts changed (E58) |
 | CPU, + culling 30 % (lossy) | 1.03 tok/s | | 4.1x | 33 of 40 answers identical |
 | GPU build, exact (E50f) | 2.74 tok/s | 365 | 11x | identical, 139 of 139 tokens |
 | GPU build, exact (E50g–k: argmax on the GPU, stacked launches, scheduled loop) | 3.30 tok/s | 303 | 13x | identical |

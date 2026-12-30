@@ -15,7 +15,7 @@ Last update: 2026-12-30.
 | Fast inverse square root (table seed + Newton step) | Quake III (1999) | 1/sqrt, 1/x in norms | at the noise floor; on |
 | Exponent-bit exp | Schraudolph (1999) | softmax | at the noise floor; on |
 | Lookup tables with interpolation | 1980s demo sine tables | GELU, SiLU | at the noise floor; on |
-| Potentially visible sets | Quake (1996) | culling the vocabulary (`--cull`) | lossy: 1.25x CPU; GPU build 4.43 → 4.87 (0.6, 40 of 40 chat answers identical), 5.09 (0.5, 38), 5.41 (0.4, 36), 5.67 tok/s (0.3, 31) |
+| Potentially visible sets | Quake (1996) | culling the vocabulary (`--cull`) | lossy: 1.25x CPU; GPU build 4.43 → 4.87 (0.6, 39 of 40 chat answers identical, E58), 5.09 (0.5, 39), 5.41 (0.4, 36), 5.67 tok/s (0.3, 31) |
 | Span buffer (zero overdraw) | Quake | skipping tiny attention terms | tested, KL ~1e-6 |
 | Level of detail, mipmapping | flight simulators; Williams (1983) | int8 keys/values for old context | tested |
 | Band rendering, double buffering | Pip3D (ESP32-S3) | readahead while computing | planned (E47a) |
