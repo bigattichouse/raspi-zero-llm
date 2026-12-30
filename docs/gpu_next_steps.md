@@ -110,7 +110,16 @@ A third kernel (`fused(glist=True)`, 397 instructions) takes its 16-row groups f
 
 **Measured accumulator width (2026-12-29).** The exponent spread of the activation scales `xd` within one input vector, over every QPU call of a 5 prompts x 32 run (34,104 vectors): 0: 5, 1: 162, 2: 1,973, 3: 5,885, 4: 5,814, 5: 3,037, 6: 961, 7: 200, 8: 37, 9: 20, 10: 10; none above 10. With the weight scales' spread (at most 4 within a row), a 41-bit product and a sum of up to 64 blocks (6 bits), the exact sum needs about 41 + 14 + 6 = **61 bits: a two-word (64-bit) accumulator** covers every vector seen. A row that does not fit is flagged and redone on the ARM. Two words make the per-block cost smaller still (a 64-bit add with carry).
 
-**Agreement and accuracy, measured (2026-12-29, x86, `-DQ3_EXACTSUM`, a test-only build option in `pi/q3pi.c`).** 40 chat prompts x 64 tokens, full LM head, against the current build: 16 of 40 identical; the others diverge at tokens 0, 0, 1, 3, 7, 10, 17 ... 62 (1,246 of 1,934 tokens before the first difference). Against a `long double` sum of the same products (2 prompts, 16 M rows): **the exact sum's largest relative error is 5.96e-8 (half an ulp: correctly rounded); the current float chain's is 0.40**, on rows whose blocks cancel. The divergences come from the current reference's error, not from the new one. Still to measure: KL against the fp32 model on the evaluation set, and task accuracy.
+**Agreement and accuracy, measured (2026-12-29, x86, `-DQ3_EXACTSUM`, a test-only build option in `pi/q3pi.c`).** 40 chat prompts x 64 tokens, full LM head, against the current build: 16 of 40 identical; the others diverge at tokens 0, 0, 1, 3, 7, 10, 17 ... 62 (1,246 of 1,934 tokens before the first difference). Against a `long double` sum of the same products (2 prompts, 16 M rows): **the exact sum's largest relative error is 5.96e-8 (half an ulp: correctly rounded); the current float chain's is 0.40**, on rows whose blocks cancel. The divergences come from the current reference's error, not from the new one. **KL against the exact fp32 model** (`q3lm --dump-logits`, `data/eval.ids`, 1,792 tokens, every 8th position; q3pi's new `--score IDS --dump-logits FILE STRIDE`, x86 builds):
+
+| Arithmetic | KL mean | KL p99 | KL max | top-1 |
+| --- | --- | --- | --- | --- |
+| current float chain | 8.04e-3 | 8.55e-2 | 0.180 | 92.4 % |
+| **exact sum** | **7.59e-3** | **5.75e-2** | **0.104** | **93.8 %** |
+
+The exact sum is closer to the real model, most of all in the tails. The two arithmetics' logits differ by 0.23 on average (up to 4.4): the per-block rounding chain costs real accuracy. (x86 runs here use `OMP_NUM_THREADS=6`: this machine is shared, load ~29, and 16 threads collapse to 1.8 s per token.)
+
+**Decision (2026-12-29): the user prefers "exact without error": E52 goes ahead on branch `e52-exact-sum`.**
 
 (Side finding: the x86 OpenMP build took 69 minutes, 570 CPU-minutes, for the 40 prompts that the single-threaded exact-sum build ran in 4: the per-row OpenMP loops thrash on these small matrices. Worth fixing for the x86 build.)
 

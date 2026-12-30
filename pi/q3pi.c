@@ -859,7 +859,8 @@ static int read_line(FILE *f, int *ids, int max) {
 
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: q3pi MODEL.q3pi [--prompts FILE] [--n N] [--cull F] [--ctx N] [--out FILE]\n"); return 2; }
-    const char *prompts = "data/prompts.ids", *outp = NULL, *draftp = NULL;
+    const char *prompts = "data/prompts.ids", *outp = NULL, *draftp = NULL, *scorep = NULL, *dumpp = NULL;
+    int dstride = 8;
     int ngen = 64, kdraft = 3;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--prompts") && i + 1 < argc) prompts = argv[++i];
@@ -869,6 +870,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) outp = argv[++i];
         else if (!strcmp(argv[i], "--draft") && i + 1 < argc) draftp = argv[++i];
         else if (!strcmp(argv[i], "--k") && i + 1 < argc) kdraft = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--score") && i + 1 < argc) scorep = argv[++i];
+        else if (!strcmp(argv[i], "--dump-logits") && i + 2 < argc) { dumpp = argv[++i]; dstride = atoi(argv[++i]); }
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
     }
     double t0 = now();
@@ -909,6 +912,29 @@ int main(int argc, char **argv) {
     model_save(&mt);
     fprintf(stderr, "loaded %s: %s D=%d layers=%d V=%d in %.2f s%s\n", argv[1], GEMMA ? "gemma3" : NOQKN ? "llama" : "qwen3", D, NL, V,
             now() - t0, draftp ? " (with draft)" : "");
+    if (scorep) {   /* teacher-forced: the full head's logits (token order) every dstride-th position */
+        FILE *sf = fopen(scorep, "r"), *df = dumpp ? fopen(dumpp, "wb") : NULL;
+        if (!sf || (dumpp && !df)) { perror(sf ? dumpp : scorep); return 1; }
+        static int sids[1 << 16];
+        int ns = 0;
+        while (ns < (int)(sizeof sids / sizeof sids[0]) && fscanf(sf, "%d", &sids[ns]) == 1) ns++;
+        fclose(sf);
+        if (ns > CTX) { fprintf(stderr, "error: %d tokens, --ctx %d\n", ns, CTX); return 1; }
+        g_cull = 0;
+        model_use(&mt);
+        float *tok = malloc((size_t)V * 4);
+        double ts = now();
+        for (int p = 0; p < ns; p++) {
+            step(sids[p], p);
+            if (df && p % dstride == 0) {
+                for (int i = 0; i < V; i++) tok[TOK_OF[i]] = LOG[i];
+                fwrite(tok, 4, (size_t)V, df);
+            }
+        }
+        if (df) fclose(df);
+        fprintf(stderr, "scored %d tokens in %.1f s\n", ns, now() - ts);
+        return 0;
+    }
     FILE *pf = fopen(prompts, "r");
     if (!pf) { perror(prompts); return 1; }
     FILE *of = outp ? fopen(outp, "w") : stdout;
