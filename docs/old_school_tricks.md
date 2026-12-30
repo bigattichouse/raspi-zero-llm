@@ -4,7 +4,7 @@ A running list, for an article, of the old techniques this project uses or has t
 
 Status: **on** (in the current Raspberry Pi Zero build of `q3pi`), **off** (available, not used by default), **set aside** (tested; wins only on other hardware or not at all).
 
-Last update: 2026-12-29 (E48 complete; E50f: q3pi on the Pi Zero's GPU, 2.74 tok/s exact). The CPU and GPU builds side by side: [`tricks_cpu_and_gpu.md`](tricks_cpu_and_gpu.md).
+Last update: 2026-12-29 (E48 complete; E50f: q3pi on the Pi Zero's GPU, 2.74 tok/s exact). The CPU and GPU builds side by side: [`tricks_cpu_and_gpu.md`](tricks_cpu_and_gpu.md). Every lever with its source: [`inspirations.md`](inspirations.md).
 
 ## Number formats and memory
 
@@ -41,7 +41,7 @@ Last update: 2026-12-29 (E48 complete; E50f: q3pi on the Pi Zero's GPU, 2.74 tok
 
 | Trick | Origin | What it does here | Status | Measured effect |
 | --- | --- | --- | --- | --- |
-| General-purpose computing on the GPU | VideoCore IV QPUs (2012); py-videocore / Idein; GPU_FFT (Andrew Holme) | The Pi Zero's 12-core GPU, idle in a headless board, does the whole Q8_0 matrix-vector product (E50) | testing (branch `e50-qpu`, `-DQ3_QPU`) | **Gemma 3 270M at 4.41 tok/s exact (E52, tokens identical to the CPU build) against 0.61 on the ARM11: 7.2x; 4.80 with `--cull 0.6`.** fp32 sgemm 8.0 GFLOPS against 0.0285 on the ARM (280x); streaming read 1.0–1.5 GB/s |
+| General-purpose computing on the GPU | VideoCore IV QPUs (2012); py-videocore / Idein; GPU_FFT (Andrew Holme) | The Pi Zero's 12-core GPU, idle in a headless board, does the whole Q8_0 matrix-vector product (E50) | testing (branch `e50-qpu`, `-DQ3_QPU`) | **Gemma 3 270M at 4.43 tok/s exact (E52, tokens identical to the CPU build) against 0.61 on the ARM11: 7.3x; 4.83 with `--cull 0.6`; prompts 11.1 tok/s.** fp32 sgemm 8.0 GFLOPS against 0.0285 on the ARM (280x); streaming read 1.0–1.5 GB/s |
 
 ## Visibility and level of detail (from game engines)
 
