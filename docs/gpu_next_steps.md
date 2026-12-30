@@ -152,6 +152,12 @@ The exact sum is closer to the real model, most of all in the tails. The two ari
 - **The CPU build's prompts two at a time** (a 2x2 SMLAD kernel: two weight rows x two positions, each unpacked word used twice): exact, but **slower**, 1.3 against 1.5 tok/s (5 prompts, repeated). The four interleaved dot chains spill registers on the ARM11. Not kept; the CPU build processes prompts one token at a time.
 - **TMU requests in flight, with the E52 kernel**: 4 against 7, three runs each: 6.60 to 6.75 ms against 6.78 to 6.93. 4 stays.
 - **Where the exact routes end.** Decode: the GPU kernel is at about 80 % of the streaming ceiling, and removing any one component (scale stream, activation uniforms, the exact-sum arithmetic) saves about 5 %. The ARM's own work is about 30 ms per token, spread over attention, norms and quantization (already in VFP vectors where exact). Prompts: two tokens per pass on the GPU; on the CPU one at a time (2x2 was slower). What is left needs a different trade: lossy formats (fewer bytes per weight), clocks, or more hardware.
+- **Exact levers not yet tried** (2026-12-30):
+  - **QPU thread mode**: each QPU can run 2 threads and switch to the other while one waits for a texture load (`thrsw`), which targets exactly the latency-bound ~20 % gap. Each thread gets half the register file (16 A + 16 B), and the kernel now uses nearly all 64, so it needs a leaner kernel first. Potential: up to the streaming ceiling, about 1.2x on decode GPU time.
+  - **Huge pages / `madvise` for the CPU build** (E34): the 290 MB file is mapped in 4 KB pages, so the CPU build may lose time to TLB misses. Potential: 1 % to 5 %, CPU build only.
+  - **Overlapping ARM work with the QPUs**: the ARM waits while each matrix runs. Little of its work is independent of the matrix in flight (preparing the next x stream, the attention of the previous position in prompts), so a few %.
+  - **3 or 4 prompt positions per pass**: the 2-position kernel is 418 instructions, and 4 would exceed the ~512-instruction cache and the registers. Needs thread-mode-style leanness too.
+  - Deferred, also exact: clocks (`sdram_freq`, `core_freq`, `v3d_freq`; heat), the SD bus overclock (load time), the cut-down firmware (memory, not speed), a second Pi Zero (tensor parallel).
 - The inspirations, with sources, are gathered in [`inspirations.md`](inspirations.md).
 
 ## Levers left (as of 2026-12-29, at 3.30 tok/s exact; see E51 above for what changed)
