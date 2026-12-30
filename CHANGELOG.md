@@ -83,6 +83,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - First real-board run (E48, `experiments/e48/`): Raspberry Pi Zero W, Gemma 3 270M, 0.25 tok/s with the plain build; `armv6_dot.c` kernel benchmark (plain, SXTB16/SMLAD, two accumulators, PLD prefetch).
 - `pi/flash_sd.sh`: writes a prepared Raspberry Pi OS image to a USB-attached SD card (USB-only, unmounted, typed confirmation, full read-back check). `pi/README.md`: Pi Zero USB Ethernet gadget setup (cloud-init, fixed MACs, host in NetworkManager shared mode).
 - `data/chat40.txt`, `data/chat40.ids`: 40 more Gemma chat prompts for answer-change counts (culling sweep, E48).
+- E50 (branch `e50-qpu`, `experiments/e50/`): the Pi Zero's VideoCore IV QPUs for compute. py-videocore sgemm 8.0 GFLOPS (ARM11 numpy 0.0285); `qpu_bw.py` streaming read 1.0-1.2 GB/s on 12 QPUs. Notes for resuming the work, including the Pi's GPU configuration.
 - `docs/old_school_tricks.md`: running tally of the old techniques used or tested, with origin, status and measured effect.
 - E49 plan (a larger model on the Pi Zero, with `../Adaptive-Quantization` and `../Codebook-Quantization`); `../Compiled-Model` and `../Codebook-Quantization` credited.
 - `docs/how_others_do_it.md`: Pip3D (3D on an ESP32-S3: band rendering, double buffering, binary angles) and CMSIS-NN (SXTB16/SMLAD) credited; E47 (framebuffer techniques: weight readahead, binary-angle RoPE, ESP32-S3 PIE kernel) in `docs/next_experiments.md`.

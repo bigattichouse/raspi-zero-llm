@@ -203,6 +203,19 @@ The Zero's limit is memory: about 380 MB free, so Gemma 3 270M (290 MB at Q8) is
 
 Note for E30: Codebook-Quantization's `GGUF_LOSSLESS.md` measured Q8_0 codes at 7.63 bits of entropy, about 4 % lossless headroom (Huffman). That predicts E30's 10 % to 20 % fails; it is not enough to fit a larger model.
 
+## The Pi Zero's GPU (E50, branch `e50-qpu`)
+
+The VideoCore IV's 12 QPUs are idle on a headless Zero. Details and resume notes: [experiments/e50](../experiments/e50/README.md).
+
+| ID | Test | Prediction / result |
+| --- | --- | --- |
+| E50a | QPU compute works on this OS (KMS driver off, py-videocore + rpi-vcsm) | **works**: sgemm 8.0 GFLOPS against 0.0285 on the ARM11; QPU float add not bit-exact |
+| E50b | QPU streaming read bandwidth | 1 to 2 GB/s. **Measured: 1.0 to 1.2 GB/s** on 12 QPUs (0.50 on one): a ceiling of about 5x to 6x per token |
+| E50c | int8 matrix-vector kernel on the QPUs (uint8 w + 128, `mul24`, int32 block sums), scales on the ARM | bit-identical block integers; 0.3 to 0.5 s per token on Gemma with the full LM head. **Measured: exact** on random and real Gemma matrices; **1.1 GB/s** on a 10 MB matrix (the ceiling), but **1.3 ms per mailbox launch**: 2048x640 takes 2.6 ms against about 7 ms on the ARM. With 127 launches a token, about 0.4 to 0.7 s per token until the launch cost is removed |
+| E50d | Weights in contiguous GPU-visible memory (larger CMA pool), ARM and QPUs in parallel, in q3pi | tokens identical to the ARM build. **Step 1, direct V3D launch (GPU_FFT's method): 1.3 ms → 0.09 to 0.24 ms**; 2048x640 in 1.1 ms. **The ARM's scale work measured at 0.36 to 0.48 s per token** (estimate 0.1 to 0.2): it now sets the speed, about 0.5 to 0.7 s per token |
+| E50e | The scale step on the QPUs too: IEEE fp32 multiply and add (round to nearest even) from integer operations, fused into the matrix kernel | **Bit-identical** on random and real Gemma matrices with real scales; 2048x640 in **1.46 ms** (ARM about 7 ms); the loop must stay under the QPU instruction cache (about 512 instructions). Estimate: about 0.33 s per token, **about 3 tok/s exact** |
+| E50f | The fused kernel in q3pi (`-DQ3_QPU`, `pi/q3qpu.h`): CMA memory through vcsm-cma, V3D launch, flagged rows on the ARM | **Tokens identical** to the ARM build; with `cma=320M` the whole model on the QPUs: **2.74 tok/s exact against 0.63 (4.35x)**, 139 of 139 tokens identical on 5 prompts. (gpu_mem=368 made the Pi unbootable; CMA replaced it) |
+
 ## Order of work
 
 1. E24a, E24b, E24c, E24d: the tiny tests (done).

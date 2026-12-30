@@ -219,14 +219,22 @@ static void rmsnorm(float *o, const float *x, const float *w, int n) {
 }
 
 /* Block-32 int8 activation: q = round(x / d), d = amax / 127 at fp16 precision. */
+/* lrintf for |x| < 2^22 in round-to-nearest mode: adding 1.5 * 2^23 rounds to an integer (ties to
+ * even) and leaves it in the low mantissa bits. The same integer as lrintf, without the library call. */
+static inline int32_t rint_small(float x) {
+    float y = x + 12582912.0f;
+    uint32_t u;
+    memcpy(&u, &y, 4);
+    return (int32_t)(u - 0x4b400000u);
+}
 static void quant_act(const float *x, int n, int8_t *q, float *d) {
     for (int b = 0; b < n / 32; b++) {
         const float *xb = x + b * 32;
         float amax = 0;
-        for (int i = 0; i < 32; i++) amax = fmaxf(amax, fabsf(xb[i]));
+        for (int i = 0; i < 32; i++) { float a = fabsf(xb[i]); if (a > amax) amax = a; }   /* = fmaxf: no NaNs */
         float db = amax / 127.0f, id = db > 0 ? 1.0f / db : 0.0f;
         d[b] = to_half_prec(db);
-        for (int i = 0; i < 32; i++) q[b * 32 + i] = (int8_t)lrintf(xb[i] * id);
+        for (int i = 0; i < 32; i++) q[b * 32 + i] = (int8_t)rint_small(xb[i] * id);
     }
 }
 
@@ -310,9 +318,55 @@ static inline void dot32x2_i8(const int8_t *a0, const int8_t *a1, const int8_t *
 #define MATVEC_TWO_ROWS 1
 #endif
 
+#ifdef Q3_EXACTSUM
+/* E52 test only (not a default): one row's sum, exact, rounded once. scale * xd is exact (both have
+ * at most 11 significant bits), times the block integer (|s| < 2^19) an exact 41-bit product; the
+ * products shifted to the smallest exponent fit an int64 when the spread is at most 16 (64 blocks).
+ * (float) of the int64 rounds once; the power-of-two scale is exact. Otherwise: the float chain. */
+static float exact_row(const uint8_t *row, int nb, const int8_t *xq, const float *xd) {
+    uint32_t tb[64];
+    int32_t sv[64];
+    int emin = 1 << 30, ok = nb <= 64;
+    for (int b = 0; b < nb && ok; b++) {
+        uint16_t hs;
+        memcpy(&hs, row + b * 34, 2);
+        float t = h2f(hs) * xd[b];
+        tb[b] = f2u(t);
+        sv[b] = dot32_i8((const int8_t *)(row + b * 34 + 2), xq + b * 32);
+        if ((tb[b] & 0x7fffffffu) && sv[b]) {
+            int e = (tb[b] >> 23) & 255;
+            if (e == 0 || e == 255 || (tb[b] & 3)) ok = 0;
+            else if (e < emin) emin = e;
+        }
+    }
+    if (ok) {
+        int64_t acc = 0;
+        for (int b = 0; b < nb && ok; b++) {
+            if (!(tb[b] & 0x7fffffffu) || !sv[b]) continue;
+            int d = (int)((tb[b] >> 23) & 255) - emin;
+            if (d > 16) { ok = 0; break; }
+            int64_t p = (int64_t)(((tb[b] & 0x7fffffu) | 0x800000u) >> 2) * sv[b];
+            acc += (tb[b] >> 31 ? -p : p) * ((int64_t)1 << d);
+        }
+        if (ok) return emin == 1 << 30 ? 0.0f : ldexpf((float)acc, emin - 148);
+    }
+    float acc = 0;
+    for (int b = 0; b < nb; b++) {
+        uint16_t hs;
+        memcpy(&hs, row + b * 34, 2);
+        acc += h2f(hs) * xd[b] * (float)dot32_i8((const int8_t *)(row + b * 34 + 2), xq + b * 32);
+    }
+    return acc;
+}
+#endif
+
 /* y[r] = sum over blocks of dw * dx * (int32 dot of 32 int8 pairs), rows [r0, r1). */
 static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t *xq, const float *xd) {
     int nb = W->cols / 32;
+#ifdef Q3_EXACTSUM
+    for (int r = r0; r < r1; r++) y[r - r0] = exact_row(W->p + (size_t)r * nb * 34, nb, xq, xd);
+    return;
+#endif
 #ifdef MATVEC_TWO_ROWS
     /* ARMv6: two rows per pass (E48). Each row's sum is formed in the same order as
      * below, so the results are identical. */
@@ -351,12 +405,30 @@ static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t 
         y[r - r0] = acc;
     }
 }
-static void matvec(float *y, const qmat_t *W, const int8_t *xq, const float *xd) { matvec_rows(y, W, 0, W->rows, xq, xd); }
+#ifdef Q3_QPU
+#include "q3qpu.h"
+#endif
+static void matvec(float *y, const qmat_t *W, const int8_t *xq, const float *xd) {
+#ifdef Q3_QPU
+    if (qpu_matvec(y, W, xq, xd, matvec_rows)) return;
+#endif
+    matvec_rows(y, W, 0, W->rows, xq, xd);
+}
 
 /* Y[t][r] for n positions: each weight row is read once and used for all n
  * activation vectors (xq[t] has W->cols values, xd[t] W->cols/32 scales). The
  * arithmetic for each (t, r) is the same as matvec_rows, so results are identical. */
 static void matmul_n(float *Y, const qmat_t *W, const int8_t *xq, const float *xd, int n) {
+#ifdef Q3_EXACTSUM
+    for (int t = 0; t < n; t++)
+        for (int r = 0; r < W->rows; r++)
+            Y[(size_t)t * W->rows + r] = exact_row(W->p + (size_t)r * (W->cols / 32) * 34, W->cols / 32,
+                                                   xq + (size_t)t * W->cols, xd + (size_t)t * (W->cols / 32));
+    return;
+#endif
+#ifdef Q3_QPU
+    if (n == 1 && qpu_matvec(Y, W, xq, xd, matvec_rows)) return;   /* bit-identical to the ARM (E50) */
+#endif
     int nb = W->cols / 32, rows = W->rows, r0 = 0;
 #ifdef MATVEC_TWO_ROWS
     /* ARMv6: two rows per pass, as in matvec_rows; same order per (t, r) (E48). */
@@ -405,6 +477,68 @@ static void matmul_n(float *Y, const qmat_t *W, const int8_t *xq, const float *x
         }
         for (int t = 0; t < n; t++) Y[(size_t)t * rows + r] = acc[t];
     }
+}
+
+/* o[i] += p * v[i], i < n (n a multiple of 8). On the ARM11's VFP: short vectors (FPSCR.LEN = 8),
+ * one vmla for eight elements, each the same multiply-then-add (two roundings) as the scalar loop. */
+static inline void axpy(float *o, const float *v, float p, int n) {
+#if defined(__ARM_FEATURE_SIMD32) && !defined(__ARM_NEON) && defined(__ARM_FP) && !defined(__aarch64__)
+    if ((n & 7) == 0 && n > 0) {
+        uint32_t old, tmp;
+        __asm__ volatile(
+            "vmov s0, %[p]\n\t"
+            "vmrs %[old], fpscr\n\t"
+            "bic %[tmp], %[old], #0x370000\n\t"
+            "orr %[tmp], %[tmp], #0x70000\n\t"
+            "vmsr fpscr, %[tmp]\n"
+            "1:\n\t"
+            "vldmia %[o], {s8-s15}\n\t"
+            "vldmia %[v]!, {s16-s23}\n\t"
+            "vmla.f32 s8, s16, s0\n\t"
+            "subs %[n], %[n], #8\n\t"
+            "vstmia %[o]!, {s8-s15}\n\t"
+            "bne 1b\n\t"
+            "vmsr fpscr, %[old]\n\t"
+            : [o] "+r"(o), [v] "+r"(v), [n] "+r"(n), [old] "=&r"(old), [tmp] "=&r"(tmp)
+            : [p] "r"(p)
+            : "cc", "memory", "s0", "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15",
+              "s16", "s17", "s18", "s19", "s20", "s21", "s22", "s23");
+        return;
+    }
+#endif
+    for (int i = 0; i < n; i++) o[i] += p * v[i];
+}
+
+/* The 4 scores of 4 query heads (sharing one key head) against key k: s[h] = sum over i of
+ * q4[i * 4 + h] * k[i], in i order, as the scalar loop does for each head. VFP short vectors
+ * (FPSCR.LEN = 4): one vmla per i for the 4 heads. Returns 0 where the asm path is not built. */
+static inline int dot4heads(float *s, const float *q4, const float *k, int n) {
+#if defined(__ARM_FEATURE_SIMD32) && !defined(__ARM_NEON) && defined(__ARM_FP) && !defined(__aarch64__)
+    uint32_t old, tmp, zero = 0;
+    __asm__ volatile(
+        "vmov s8, %[z]\n\tvmov s9, %[z]\n\tvmov s10, %[z]\n\tvmov s11, %[z]\n\t"
+        "vmrs %[old], fpscr\n\t"
+        "bic %[tmp], %[old], #0x370000\n\t"
+        "orr %[tmp], %[tmp], #0x30000\n\t"
+        "vmsr fpscr, %[tmp]\n"
+        "1:\n\t"
+        "vldmia %[q]!, {s16-s23}\n\t"
+        "vldmia %[k]!, {s0-s1}\n\t"
+        "vmla.f32 s8, s16, s0\n\t"
+        "subs %[n], %[n], #2\n\t"
+        "vmla.f32 s8, s20, s1\n\t"
+        "bne 1b\n\t"
+        "vmsr fpscr, %[old]\n\t"
+        "vstmia %[s], {s8-s11}\n\t"
+        : [q] "+r"(q4), [k] "+r"(k), [n] "+r"(n), [old] "=&r"(old), [tmp] "=&r"(tmp)
+        : [z] "r"(zero), [s] "r"(s)
+        : "cc", "memory", "s0", "s1", "s8", "s9", "s10", "s11",
+          "s16", "s17", "s18", "s19", "s20", "s21", "s22", "s23");
+    return 1;
+#else
+    (void)s; (void)q4; (void)k; (void)n;
+    return 0;
+#endif
 }
 
 /* ---------- state (buffers hold up to KMAX positions) ---------- */
@@ -469,22 +603,113 @@ static void rope(float *v, int pos, float base) {
  * models (Qwen3-1.7B changes 2 of 5 answers at 0.6). -1 = not set on the command line. */
 static float g_cull = -1;
 
+/* Cluster scores CS[c] = sum over i of CENT[c][i] * hn[i], in i order, 8 clusters per VFP short-vector
+ * vmla (FPSCR.LEN = 8) over a transposed copy of the centroids (made once). The same sums as the
+ * scalar loop. Returns 0 where the asm path is not built or the shape does not fit. */
+static int dot8_centroids(float *cs, const float *hn) {
+#if defined(__ARM_FEATURE_SIMD32) && !defined(__ARM_NEON) && defined(__ARM_FP) && !defined(__aarch64__)
+    static float *c8;
+    static const float *c8_of;
+    if (NCLU % 8 || D % 2) return 0;
+    if (c8_of != CENT) {
+        free(c8);
+        c8 = malloc((size_t)NCLU * D * sizeof(float));
+        if (!c8) return 0;
+        for (int g = 0; g < NCLU / 8; g++)
+            for (int i = 0; i < D; i++)
+                for (int k = 0; k < 8; k++) c8[((size_t)g * D + i) * 8 + k] = CENT[(size_t)(g * 8 + k) * D + i];
+        c8_of = CENT;
+    }
+    for (int g = 0; g < NCLU / 8; g++) {
+        const float *a = c8 + (size_t)g * D * 8, *h = hn;
+        int n = D;
+        uint32_t old, tmp, zero = 0;
+        float *out = cs + g * 8;
+        __asm__ volatile(
+            "vmov s8, %[z]\n\tvmov s9, %[z]\n\tvmov s10, %[z]\n\tvmov s11, %[z]\n\t"
+            "vmov s12, %[z]\n\tvmov s13, %[z]\n\tvmov s14, %[z]\n\tvmov s15, %[z]\n\t"
+            "vmrs %[old], fpscr\n\t"
+            "bic %[tmp], %[old], #0x370000\n\t"
+            "orr %[tmp], %[tmp], #0x70000\n\t"
+            "vmsr fpscr, %[tmp]\n"
+            "1:\n\t"
+            "vldmia %[a]!, {s16-s31}\n\t"
+            "vldmia %[h]!, {s0-s1}\n\t"
+            "vmla.f32 s8, s16, s0\n\t"
+            "subs %[n], %[n], #2\n\t"
+            "vmla.f32 s8, s24, s1\n\t"
+            "bne 1b\n\t"
+            "vmsr fpscr, %[old]\n\t"
+            "vstmia %[out], {s8-s15}\n\t"
+            : [a] "+r"(a), [h] "+r"(h), [n] "+r"(n), [old] "=&r"(old), [tmp] "=&r"(tmp)
+            : [z] "r"(zero), [out] "r"(out)
+            : "cc", "memory", "s0", "s1", "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15",
+              "s16", "s17", "s18", "s19", "s20", "s21", "s22", "s23",
+              "s24", "s25", "s26", "s27", "s28", "s29", "s30", "s31");
+    }
+    return 1;
+#else
+    (void)cs; (void)hn;
+    return 0;
+#endif
+}
+
+static const float *g_sort_cs;
+static int cmp_cluster(const void *a, const void *b) {
+    int i = *(const int *)a, j = *(const int *)b;
+    float x = g_sort_cs[i], y = g_sort_cs[j];
+    if (x > y) return -1;
+    if (x < y) return 1;
+    return (i > j) - (i < j);
+}
+
 /* Greedy argmax of the LM head for the normed hidden state already quantized in
  * xq, xd (one position). Returns the vocabulary-sorted index. */
 static int lm_argmax(const float *hn, const int8_t *xq, const float *xd) {
     int best = 0;
     float bv = -INFINITY;
     if (g_cull <= 0) {
+#ifdef Q3_QPU
+        if (!getenv("Q3QPU_NOARGMAX") && qpu_argmax(&LMH, xq, xd, &best)) return best;   /* E50i */
+#endif
         matvec(LOG, &LMH, xq, xd);
         for (int i = 0; i < V; i++) if (LOG[i] > bv) { bv = LOG[i]; best = i; }
     } else {
         int want = (int)(g_cull * V), got = 0;
-        for (int c = 0; c < NCLU; c++) {
-            float s = 0;
-            const float *ce = CENT + (size_t)c * D;
-            for (int i = 0; i < D; i++) s += ce[i] * hn[i];
-            CS[c] = s;
+        if (!dot8_centroids(CS, hn))
+            for (int c = 0; c < NCLU; c++) {
+                float s = 0;
+                const float *ce = CENT + (size_t)c * D;
+                for (int i = 0; i < D; i++) s += ce[i] * hn[i];
+                CS[c] = s;
+            }
+#ifdef Q3_QPU
+        {   /* E50m: the same clusters in the same order, their rows from the QPUs (the same values as
+             * matvec_rows), then the same comparisons: the same token as the ARM's culled head */
+            static int cr0[4096], cr1[4096];
+            static float cs2[4096];
+            static int ord[4096];
+            int nsel = 0, got2 = 0;
+            (void)cs2;
+            /* the scan below picks the largest score, the lowest index among equal ones: the order
+             * of a sort by (score descending, index ascending) (no NaN, no -inf scores) */
+            for (int k = 0; k < NCLU && NCLU <= 4096; k++) ord[k] = k;
+            g_sort_cs = CS;
+            if (NCLU <= 4096) qsort(ord, (size_t)NCLU, sizeof ord[0], cmp_cluster);
+            for (int k = 0; got2 < want && k < NCLU; k++) {
+                int c = ord[k];
+                cr0[nsel] = CSTART[c]; cr1[nsel] = CSTART[c + 1]; nsel++;
+                got2 += CSTART[c + 1] - CSTART[c];
+            }
+            if (NCLU <= 4096 && !getenv("Q3QPU_NOGLAM") && qpu_argmax_lists(&LMH, cr0, cr1, nsel, xq, xd, &best))
+                return best;   /* E51j: a unique maximum, found on the QPUs */
+            if (NCLU <= 4096 && qpu_rows_lists(LOG, &LMH, cr0, cr1, nsel, xq, xd, matvec_rows)) {
+                for (int k = 0; k < nsel; k++)
+                    for (int i = cr0[k]; i < cr1[k]; i++) if (LOG[i] > bv) { bv = LOG[i]; best = i; }
+                return best;
+            }
         }
+#endif
         while (got < want) {
             int c = 0;
             for (int k = 1; k < NCLU; k++) if (CS[k] > CS[c]) c = k;
@@ -536,14 +761,32 @@ static void step_multi(const int *toks, int n, int pos0, int *out) {
         for (int t = 0; t < n; t++) {
             int pos = pos0 + t;
             int lo = (!glob && WINDOW && pos - WINDOW + 1 > 0) ? pos - WINDOW + 1 : 0, nk = pos - lo + 1;
+            /* 4 heads per key head: their scores together (the same sums, E51g) */
+            static float q4[4 * 512], sc4[4 * 4096];
+            int four = NH / NKV == 4 && HD % 2 == 0 && HD <= 512 && nk <= 4096;
+            if (four) {
+                for (int g = 0; g < NKV && four; g++) {
+                    for (int hh = 0; hh < 4; hh++)
+                        for (int i = 0; i < HD; i++) q4[i * 4 + hh] = Q[(size_t)t * QD + (g * 4 + hh) * HD + i];
+                    for (int j = 0; j < nk && four; j++) {
+                        float s4[4];
+                        four = dot4heads(s4, q4, kc + (size_t)(lo + j) * KVD + g * HD, HD);
+                        for (int hh = 0; hh < 4; hh++) sc4[(size_t)(g * 4 + hh) * nk + j] = s4[hh];
+                    }
+                }
+            }
             for (int h = 0; h < NH; h++) {
                 const float *q = Q + (size_t)t * QD + h * HD;
                 int kvh = h / (NH / NKV);
                 float m = -INFINITY;
                 for (int j = 0; j < nk; j++) {
-                    const float *kr = kc + (size_t)(lo + j) * KVD + kvh * HD;
-                    float s = 0;
-                    for (int i = 0; i < HD; i++) s += q[i] * kr[i];
+                    float s;
+                    if (four) s = sc4[(size_t)h * nk + j];
+                    else {
+                        const float *kr = kc + (size_t)(lo + j) * KVD + kvh * HD;
+                        s = 0;
+                        for (int i = 0; i < HD; i++) s += q[i] * kr[i];
+                    }
                     SC[j] = s * ASCALE;
                     if (SC[j] > m) m = SC[j];
                 }
@@ -555,7 +798,7 @@ static void step_multi(const int *toks, int n, int pos0, int *out) {
                 for (int j = 0; j < nk; j++) {
                     const float *vr = vc + (size_t)(lo + j) * KVD + kvh * HD;
                     float p = SC[j] * inv;
-                    for (int i = 0; i < HD; i++) o[i] += p * vr[i];
+                    axpy(o, vr, p, HD);
                 }
             }
         }
@@ -646,10 +889,23 @@ int main(int argc, char **argv) {
         load(draftp); state_alloc(); model_save(&md);
     }
     load(argv[1]);
+    int cull_given = g_cull >= 0;
     if (g_cull < 0) g_cull = GEMMA ? 0.6f : 0;
     if (NCLU == 0) g_cull = 0;   /* no vocabulary clusters in the file: full LM head */
     math_init();
     state_alloc();
+#ifdef Q3_QPU
+    if (qpu_init(FF > QD ? (FF > D ? FF : D) : (QD > D ? QD : D))) {
+        /* Score the whole head (exact) unless --cull was asked for: culling runs on the ARM and reads
+         * the head from the file, which the GPU memory leaves no room to cache (it thrashed, E50g).
+         * Head rows that did not fit in GPU memory are computed on the ARM. */
+        int head = qpu_load_model();
+        if (!cull_given) g_cull = 0;
+        else if (g_cull > 0 && head < LMH.rows)
+            fprintf(stderr, "q3qpu: --cull %.2f with the head not wholly in GPU memory runs on the ARM (slow)\n", g_cull);
+        if (head < LMH.rows) fprintf(stderr, "q3qpu: %d LM-head rows on the ARM\n", LMH.rows - head);
+    }
+#endif
     model_save(&mt);
     fprintf(stderr, "loaded %s: %s D=%d layers=%d V=%d in %.2f s%s\n", argv[1], GEMMA ? "gemma3" : NOQKN ? "llama" : "qwen3", D, NL, V,
             now() - t0, draftp ? " (with draft)" : "");
@@ -713,6 +969,10 @@ int main(int argc, char **argv) {
     fprintf(stderr, "prompts %d: prompt %.1f tok/s, decode %.2f tok/s (%.1f ms/token), cull %.2f",
             np, npre / tp, ndec / td, 1000.0 * td / (ndec ? ndec : 1), g_cull);
     if (draftp) fprintf(stderr, ", draft k=%d accepted %.2f per step", kdraft, nsteps ? (double)nacc / nsteps : 0);
+#ifdef Q3_QPU
+    fprintf(stderr, ", QPU calls %ld, rows redone on the ARM %ld; QPU time: x %.1f s, run %.1f s, read-back %.1f s",
+            qpu_calls, qpu_flagged, qpu_t_prep, qpu_t_run, qpu_t_read);
+#endif
     fprintf(stderr, "\n");
     return 0;
 }

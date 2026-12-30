@@ -4,7 +4,7 @@ A running list, for an article, of the old techniques this project uses or has t
 
 Status: **on** (in the current Raspberry Pi Zero build of `q3pi`), **off** (available, not used by default), **set aside** (tested; wins only on other hardware or not at all).
 
-Last update: 2026-12-28 (E48 complete on the Pi Zero).
+Last update: 2026-12-29 (E48 complete; E50f: q3pi on the Pi Zero's GPU, 2.74 tok/s exact). The CPU and GPU builds side by side: [`tricks_cpu_and_gpu.md`](tricks_cpu_and_gpu.md).
 
 ## Number formats and memory
 
@@ -34,6 +34,14 @@ Last update: 2026-12-28 (E48 complete on the Pi Zero).
 | Bit-twiddling instead of a table | classic float hacks | fp16 → fp32 from shifts and an add; the 256 KB table thrashed the 16 KB cache | on | Whole token 1.29x (0.38 → 0.49 tok/s), tokens identical |
 | Unroll-and-jam (register blocking) | 1970s compilers; BLAS; blocked GEMV in `../Compiled-Model` (8 rows per pass, 7.8x int8 on the i7) | Two weight rows per pass, so each activation load serves both | on | Decode 1.32x (2,027 → 1,537 ms, 0.49 → 0.65 tok/s), tokens identical; in the prompt path about 4 % (within noise) |
 | VFP RunFast (flush-to-zero) | ARM11 VFP mode (early 2000s) | Denormals become zero instead of trapping to slow kernel code | off (opt-in `-DQ3_RUNFAST`) | 2 % (1,537 → 1,506 ms), tokens identical; within noise, so not the default |
+| Short vector mode | ARM VFPv2 / VFP11 vector registers (2002; deprecated in ARMv7, removed in ARMv8) | `FPSCR.LEN = 8` or 4: attention's value accumulation (8 elements per `vmla`) and the 4 query heads' dot products (one 4-wide `vmla` per element); earlier the scale step of an intermediate GPU design (E50d) | on (ARMv6, both builds; E51g) | Tokens identical; GPU build 3.60 → 4.00 tok/s with the next row. Scale step (E50d) 43 → 31 ns per block |
+| Magic-number rounding | classic float hack (adding 1.5 · 2^23 rounds to an integer) | `lrintf` in the activation quantization without the library call (exact for \|x\| < 2^22) | on (E51g) | Part of the 3.60 → 4.00 tok/s step on the GPU build; tokens identical |
+
+## The GPU nobody uses
+
+| Trick | Origin | What it does here | Status | Measured effect |
+| --- | --- | --- | --- | --- |
+| General-purpose computing on the GPU | VideoCore IV QPUs (2012); py-videocore / Idein; GPU_FFT (Andrew Holme) | The Pi Zero's 12-core GPU, idle in a headless board, does the whole Q8_0 matrix-vector product (E50) | testing (branch `e50-qpu`, `-DQ3_QPU`) | **Gemma 3 270M at 4.00 tok/s exact (tokens identical) against 0.64 on the ARM11: 6.25x.** fp32 sgemm 8.0 GFLOPS against 0.0285 on the ARM (280x); streaming read 1.0–1.5 GB/s |
 
 ## Visibility and level of detail (from game engines)
 
@@ -60,3 +68,6 @@ Last update: 2026-12-28 (E48 complete on the Pi Zero).
 | --- | --- | --- | --- | --- |
 | Band rendering with double buffering | Pip3D (ESP32-S3 3D engine); tiled renderers | Overlap reading the next weights with computing the current ones (E47a) | planned | — |
 | Binary angles | Pip3D; 1980s games (BAMs) | Angles as integers that wrap for free; RoPE without range reduction (E47b) | planned | — |
+
+| Modular arithmetic to stretch a short multiplier | two's-complement wrap-around; residue tricks in 1960s–70s machines | The QPU's `mul24` uses only 24 bits, so a negative int8 x acts as x + 2^24. A block sum is under 2^23, so its low 24 bits, sign-extended, are exact; unsigned weights (w + 128) are corrected by 128 × sum(x) | on (in the E50c kernel) | Exact block integers on real Gemma matrices; no floats on the GPU |
+| Software floating point | 1970s–80s micros without an FPU (Apple II and C64 BASIC, `libgcc` soft-float); IEEE 754 (1985) | The QPU's float unit rounds differently from the ARM, so IEEE fp32 multiply and add are built from integer operations (four 12-bit `mul24` partial products, `clz`, guard and sticky bits) | on (E50e kernel, branch `e50-qpu`) | Bit-identical matrix-vector products on real Gemma matrices; 2048x640 in 1.46 ms on the GPU against about 7 ms on the ARM |

@@ -51,6 +51,14 @@ The problem it solves is ours in a different form: a large job (a frame) on a CP
 
 **Do framebuffer techniques help?** Two help. The others are things we already do under another name. Bands with double buffering are a streaming pattern, so they pay off only where data does not fit in fast memory. For us that is a model larger than RAM (the Pi Zero with Qwen3-0.6B or 1.7B) or a microcontroller with weights in flash. Binary angles are a small, exact saving in RoPE. Culling, baking and table-seeded reciprocals are in the stack already.
 
+### cinemaESP32: real-time 3D landscapes on an ESP32-S3
+
+[cinemaESP32](https://github.com/kyoro/cinemaESP32) (kyoro, MIT; README read on 2026-12-29, not yet tested here) renders terrain, water with reflections, forests, buildings, sky and weather at 320 x 240 and 14 to 23 frames per second on an ESP32-S3 (Freenove FNK0104B: 16 MB flash, 8 MB PSRAM, ILI9341). Every frame is computed on the chip; the same code runs in a browser editor (WebAssembly). Its methods, and where they meet this project:
+
+- **Bake everything that can be computed before.** "The baker flies the camera's whole path, drops every triangle, tree and tuft that is never seen." For a model, the offline form is dropping what is never used for a task: vocabulary rows a domain never emits (a fixed, offline version of our LM-head culling and of E45a's grammar cut), or tables computed once (RoPE, our activation tables).
+- **The renderer written for this chip.** 40 strips on two cores, vector instructions, hot loops in internal RAM: the same as Pip3D's bands and PIE (E47a, E47c). On the Pi Zero's QPUs the same lesson held: the loop has to fit the instruction cache (E50e: 592 → 459 instructions, 19.1 → 9.85 ms).
+- **Half the columns per frame** (temporal interlacing; lossy). The model form is reusing last token's work (E38, delta networks), which the plan predicted gives too little reuse; not tested.
+
 ## Neural voice from a small language model
 
 ### Soprano: text-to-speech from an 80M Qwen3 model
@@ -70,6 +78,54 @@ The problem it solves is ours in a different form: a large job (a frame) on a CP
 | LUT-GEMM, Park et al. ([arXiv 2206.09557](https://arxiv.org/abs/2206.09557)) | quantized matrix multiplication without multiplies | lookup tables of partial sums per activation group | the same family as E26 and E27 (distributed arithmetic) | tested (E26); E27 planned |
 | TEAL, Liu, Ponnusamy, Cai et al. ([arXiv 2408.14690](https://arxiv.org/abs/2408.14690)) | faster decode by reading fewer weights | training-free activation sparsity: skip weight columns for small activations | E25 | tested: 25 % costs as much as Q8_0 weights (KL 2.5e-3 to 7.6e-3); not in the stack |
 | Prompt lookup decoding, Saxena ([repository](https://github.com/apoorvumang/prompt-lookup-decoding)) | draft tokens with no draft model | copy n-grams from the context | E19 | tested: helps little on prose |
+
+### py-videocore and rpi-vcsm: GPGPU on the Pi Zero's VideoCore IV
+
+[py-videocore](https://github.com/nineties/py-videocore) by Koichi Nakamura (nineties) / Idein (MIT) is a QPU assembler written as a Python DSL plus a mailbox driver; [rpi-vcsm](https://github.com/Idein/rpi-vcsm) by Idein gives GPU-shared memory. Idein used the Pi's QPUs to run neural networks on Pi Zero-class boards.
+
+| What it does | How | What this project takes | Status |
+| --- | --- | --- | --- |
+| General computation on the GPU of a Pi 1/Zero | QPU programs sent through the firmware mailbox, data by VPM DMA and TMU, the KMS driver off | the tools for E50: on this Pi Zero, `sgemm` runs at 8.0 GFLOPS against 0.0285 for numpy on the ARM11 (280x); the QPU float add is not bit-exact, so the plan keeps int8 × int8 on the QPUs and the scaling on the ARM | testing |
+
+### GPU_FFT: direct QPU launch on the Pi 1 / Zero
+
+Andrew Holme's GPU_FFT (in the Raspberry Pi's `hello_fft`) runs FFTs on the VideoCore IV QPUs. Besides the firmware mailbox, it can start programs by writing the V3D user-program registers (`SRQUA`, `SRQPC`) and polling the completed count in `SRQCS`, after turning off the QPU interrupts to the firmware and clearing the caches. E50d uses the same sequence: an empty launch went from 1.3 ms (mailbox) to 91 to 241 us, and a 2048x640 int8 matrix from 2.6 ms to 1.1 ms.
+
+### Demiurge: a 35B mixture-of-experts on a CPU with the weights on the SSD
+
+[Demiurge](https://github.com/Aero-by-AI/demiurge) (Aero-by-AI, MIT) runs Qwen4-35B-A3B (Q8_0 GGUF, about 48 GB) on AVX2 desktops and notebooks: about 24 tok/s on a Ryzen AI Max, 7.5 tok/s on an i5 notebook with 7.6 GB. Desktop hardware, not a potato, but four of its ideas apply here (from its README, 2026-12-29; not yet tested here):
+
+- **Bit-identical to the reference, proved.** "Every product of a row is exact in a double, so the vector sum can be proved equal to the strict order of the reference"; checked as "63,326,236 values, 0 different". The same goal as E50e's integer-built IEEE floats.
+- **The whole vocabulary in 2 bits** (`SmallOutput.h`): the best token "without reading the whole output matrix". The README does not say whether the result is guaranteed identical. For q3pi the LM head is 168 MB of 268 on Gemma; a 2-bit candidate pass with exact rescoring would be a bounded form of our cluster culling.
+- **Only the experts the router asks for, read once from the SSD.** For mixture-of-experts models only; E24b showed dense streaming from an SD card is 49x slower.
+- **Prefix reuse** (`Reading.h`): text already read is kept on disk, compressed, and a new question that starts the same way goes on from it.
+
+### ZynqGPT-885K: a ternary core with a large lookup memory
+
+[ZynqGPT-885K](https://huggingface.co/Rand0m-Unkn0wn/ZynqGPT-885K) (Rand0m-Unkn0wn, MIT; model card read on 2026-12-29, not yet tested here) takes the other route: train a very small model for the hardware instead of shrinking a large one. It has 884,736 ternary weights ({-1, 0, +1}, BitNet b1.58, about 200 KB), d = 128, ffn 448, 4 query heads and 1 KV head, a 384-token context, and a "looped core" (blocks 1 to 3 reused). It also has a 240 MiB int8 table of hashed 2-gram and skip-gram entries, of which it reads **704 bytes per token** (11 heads x 64 B). It was trained from scratch in about 8.5 A100-hours. The card gives no speeds and no FPGA details, although the name points to a Xilinx Zynq.
+
+For this project: a ternary core needs only additions (good for the AVRs and the QPUs) and would fit the ARM11's caches. 704 bytes per token from a table is cheap even from an SD card (E24b's streaming failed because the whole model was read every token). The limit is quality: it is about 300x smaller than Gemma 3 270M. It would be a separate test of capability per byte, not a speedup for the current models.
+
+### TPI-LLM: tensor parallelism across edge devices
+
+Li, Feng, Guizani and Yu, "TPI-LLM: Serving 70B-scale LLMs Efficiently on Low-resource Edge Devices" (2024, [arXiv 2410.00531](https://huggingface.co/papers/2410.00531); abstract and summary read on 2026-12-29, not yet tested here). A 70B model on several CPU-only laptops and phones (4 to 16 GB RAM), exact fp32 output: 3.1 GB per device on 8 devices, 26.1 s per token for Llama 2-70B.
+
+- **Tensor parallelism with a star all-reduce.** On edge networks link latency, not bandwidth, sets the cost, so the workers talk straight to a master: 8 link latencies per all-reduce instead of 56 for a ring.
+- **A sliding-window memory scheduler.** A daemon thread loads the next layers' weights from disk while the current ones compute (our E47a readahead).
+
+For this project: split every matrix's rows across **two Pi Zeros**, each streaming half the weights on its own QPUs (exact). Per token the QPU time (~240 ms) roughly halves, against two all-reduces per layer over USB networking (perhaps 1 ms each, 36 to 70 ms per token): perhaps 1.3x to 1.5x. More important, a model too large for one Zero fits on two (Qwen3-0.6B, 639 MB, about 320 MB each). Needs a second board. The sliding window helps only when weights stream from storage, and the SD card is too slow for that (E24b).
+
+### Pocket LLM for Android
+
+[local-llms-on-android](https://github.com/dineshsoudagar/local-llms-on-android) (dineshsoudagar; README read on 2026-12-29): an Android app for offline chat over ONNX Runtime (Qwen2.5, Qwen3 in Q4F16) and LiteRT (Gemma 4, Qwen3, DeepSeek R1 Distill), with GPU / NPU acceleration where available. No speeds published. It picks the document passages that fit the context with BM25, as planned in E31. Nothing for our kernels.
+
+### TinyChatEngine: AWQ, SmoothQuant and SIMD-friendly 4-bit layouts
+
+[TinyChatEngine](https://github.com/mit-han-lab/TinyChatEngine) (MIT Han Lab, MIT; README read on 2026-12-29, not yet tested here): a from-scratch C/C++ engine for x86, ARM (Apple M1/M2, Raspberry Pi 4 with 8 GB) and CUDA, with INT4, INT8 and FP32 weights.
+
+- **AWQ** (activation-aware weight quantization): protects the salient weight channels, found from activation magnitudes, by scaling them before rounding to 4 bits. Our plain 4-bit results had large KL (NF4: 0.158), and AWQ is the known fix. On the GPU build, which is bandwidth-bound, half the bytes should approach 1.5x on the matrices converted.
+- **SmoothQuant**: moves activation outliers into the weights by a mathematically equal rescaling. It could lower the KL of our int8 activations; a smaller lever, since activations are already a small part of the error budget.
+- **Weight layouts per instruction set** (QM_ARM for 128-bit SIMD, QM_x86 for 256-bit): low and high 4-bit halves interleaved so one AND and one shift unpack a whole register. On the QPU: `and 0x0f0f0f0f`, `shr 4`, then the 8a to 8d byte unpack the int8 kernel already uses.
 
 ### CMSIS-NN: int8 kernels for Cortex-M without a vector unit
 
