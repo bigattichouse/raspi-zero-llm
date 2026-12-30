@@ -65,3 +65,9 @@ Factors are set with `Q3_<factor>=<level>` (or the `ROBUST_`/`MORRIS_`/`SOBOL_`/
 ## Limits
 
 Three dense models up to 1.7B in two families; one 1.8k-token evaluation text plus a 1.1k-token held-out check; quality is measured against each model's exact output (KL, top-1, greedy generations), not on task benchmarks. GPU timings are from a shared GPU. Hybrid-attention models (Qwen3.5) are not tested yet.
+
+## Support More of This Nonsense
+
+I publish all sorts of garage-inventor and local model stuff @ https://medium.com/@bigattichouse/  - Come read my articles and help support this sort of silliness.
+
+To support more of these shenanigans, buy me a [coffee](https://ko-fi.com/bigattichouse).
