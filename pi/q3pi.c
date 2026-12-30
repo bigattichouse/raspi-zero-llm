@@ -653,6 +653,7 @@ static void matvec(float *y, const qmat_t *W, const int8_t *xq, const float *xd)
 static void matmul_n(float *Y, const qmat_t *W, const int8_t *xq, const float *xd, int n) {
 #ifdef Q3_QPU
     if (n == 1 && qpu_matvec(Y, W, xq, xd, matvec_rows)) return;   /* bit-identical to the ARM (E50, E52) */
+    if (n == 2 && qpu_matvec2(Y, W, xq, xd, matvec_rows)) return;  /* two positions, one pass (E54) */
 #endif
 #ifndef Q3_ROWSUM_CHAIN
     for (int t = 0; t < n; t++)   /* E52: each position through the exact row sum */
@@ -1179,7 +1180,13 @@ int main(int argc, char **argv) {
         double a = now();
         int nx = 0;
         model_use(&mt);
-        for (int i = 0; i < n - 1; i++) step_cache(ids[i], i);   /* prompt: only the last token's head is used */
+        {   /* prompt: only the last token's head is used; before it, tokens two at a time (E54) */
+            int i = 0;
+#ifdef Q3_QPU
+            for (; i + 1 < n - 1 && !getenv("Q3QPU_NOP2"); i += 2) step_multi(ids + i, 2, i, NULL);
+#endif
+            for (; i < n - 1; i++) step_cache(ids[i], i);
+        }
         nx = step(ids[n - 1], n - 1);
         if (draftp) { model_use(&md); for (int i = 0; i < n; i++) step_cache(ids[i], i); }
         double b = now();

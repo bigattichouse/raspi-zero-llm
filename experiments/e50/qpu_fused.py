@@ -33,7 +33,7 @@ INFLIGHT = int(os.environ.get("E50_INFLIGHT", 4))   # weight requests in flight 
 
 
 @qpu
-def fused(asm, argmax=False, glist=False):
+def fused(asm, argmax=False, glist=False, npos=1):
     """argmax=True (for the LM head): no per-row output; each lane keeps its best logit and row
     (ties: the first, as q3pi's `>` loop), and each QPU writes 3 rows at the end: best keys, best rows,
     the OR of every row's flags. Two more uniforms: this QPU's first row (q * 16), rows per step (nth * 16).
@@ -44,7 +44,12 @@ def fused(asm, argmax=False, glist=False):
     argmax + glist (the culled LM head without reading logits back, E51j): the list word is the group
     number | (16-bit lane mask << 16); masked lanes take part as the smallest key; an exact tie with a
     lane's best sets bit 30 of its best row (the host then falls back to reading the logits).
-    ra31 holds the list word (it is not a constant register any more)."""
+    ra31 holds the list word (it is not a constant register any more).
+    npos=2 (E54, prompt tokens, normal mode only): two input vectors per pass, each weight read once;
+    the x stream holds the two vectors' values interleaved; each group writes 3 rows (y of the first
+    vector, of the second, the flags)."""
+    assert npos == 1 or not (argmax or glist)
+    two = npos == 2
     consts = load_consts(globals(), [ra0, ra23, ra24, ra30],
                          [rb0, rb5, rb6, rb7, rb8, rb9, rb23, rb24, rb30])
     o = Ops(globals(), consts)
@@ -104,18 +109,54 @@ def fused(asm, argmax=False, glist=False):
         iadd(r0, r0, rb1, set_flags=False)
     if E52:
         mov(ra29, uniform)              # the x stream's exponent base (E52)
+        if two:
+            mov(ra26, uniform)          # the second vector's
     mov(ra9, ra6)                       # block counter
     mov(rb27, 0)                        # the row sums, +0 (E52: the low word of a 64-bit sum)
     mov(ra28, 0)                        # the rows' flags (E52: the largest exponent offset)
     if E52:
         mov(ra27, 0)                    # E52: the high word
+        if two:
+            mov(rb28, 0)                # the second vector's 64-bit sum
+            mov(rb29, 0)
     L.block
     if 'noscale' not in DROP:
         mov(tmu1_s, ra2)                # this block's 16 scales
     iadd(ra2, ra2, rb1, set_flags=False)
     mov(r2, 0).mov(r1, 0)
+    if two:
+        mov(r3, 0)
     nop(sig='load tmu0')
-    for j in range(8):                       # 6 instructions per word (E51d)
+    for j in range(8 if two else 0):         # two vectors: 10 instructions per word (E54)
+        w = ra10 if j % 2 == 0 else ra11
+        mov(w, r4).mov(tmu0_s, r0)
+        iadd(r0, r0, rb1, set_flags=False)
+        for k, b in enumerate(('8a', '8b', '8c', '8d')):
+            iadd(r3, r3, r1, set_flags=False).imul24(r1, w.unpack(b), uniform)    # + the 2nd's last; x_1
+            if k == 3 and j < 7:
+                iadd(r2, r2, r1, set_flags=False, sig='load tmu0').imul24(r1, w.unpack(b), uniform)
+            else:
+                iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack(b), uniform)  # + x_1's; x_2
+    if two:
+        iadd(r3, r3, r1, set_flags=False)
+        shl(r2, r2, 8, set_flags=False)
+        asr(r2, r2, 8, set_flags=False)
+        isub(r2, r2, uniform, set_flags=False)   # the exact block integers
+        shl(r3, r3, 8, set_flags=False)
+        asr(r3, r3, 8, set_flags=False)
+        isub(r3, r3, uniform, set_flags=False)
+        mov(rb26, r2)
+        mov(ra10, r3)
+        mov(rb25, uniform)                       # X of the first vector
+        mov(ra11, uniform)                       # X of the second
+        nop(sig='load tmu1')
+        mov(ra25, r4)                            # F, for both
+        o.last_w = 'ra25'
+        o.begin(pool=[r for r in fm + fa if r.name not in ('r1', 'r2')])
+        emit_e52_block(o, ra25, rb25, rb26, rb27, ra27, ra28, fm)
+        emit_e52_block(o, ra25, ra11, ra10, rb28, rb29, ra28, fm)
+        o.end()
+    for j in range(0 if two else 8):         # 6 instructions per word (E51d)
         w = ra10 if j % 2 == 0 else ra11
         mov(w, r4).mov(tmu0_s, r0)
         iadd(r0, r0, rb1, set_flags=False)   # also the gap before reading w
@@ -126,11 +167,14 @@ def fused(asm, argmax=False, glist=False):
             iadd(r2, r2, r1, set_flags=False, sig='load tmu0').imul24(r1, w.unpack('8d'), rb1 if 'nox' in DROP else uniform)
         else:
             iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack('8d'), rb1 if 'nox' in DROP else uniform)
-    iadd(r2, r2, r1, set_flags=False)
-    shl(r2, r2, 8, set_flags=False)
-    asr(r2, r2, 8, set_flags=False)
-    isub(r2, r2, rb1 if 'nox' in DROP else uniform, set_flags=False)   # the exact block integer
-    if E52:
+    if not two:
+        iadd(r2, r2, r1, set_flags=False)
+        shl(r2, r2, 8, set_flags=False)
+        asr(r2, r2, 8, set_flags=False)
+        isub(r2, r2, rb1 if 'nox' in DROP else uniform, set_flags=False)   # the exact block integer
+    if two:
+        pass
+    elif E52:
         mov(rb26, r2)                        # s, |s| < 2^19
         mov(rb25, rb1 if 'nox' in DROP else uniform)   # X = m_x << 21 | exponent offset of xd
         if 'noscale' in DROP:
@@ -182,7 +226,12 @@ def fused(asm, argmax=False, glist=False):
         mov(rb25, r4)
         o.last_w = 'rb25'
         o.begin(pool=[r for r in fm + fa if r.name not in ('r1', 'r2')])
+        if two:
+            o.mov(ra10, ra28)                          # the offsets' maximum, for the second sum too
         emit_e52_round(o, rb27, ra27, ra28, rb25, ra29, fm)   # -> rb27: fp32 bits, ra28: flags
+        if two:
+            emit_e52_round(o, rb28, rb29, ra10, rb25, ra26, fm)
+            o('bor', ra28, ra28, ra10)
         o.end()
         if o.last_w:
             nop()
@@ -238,8 +287,10 @@ def fused(asm, argmax=False, glist=False):
         setup_dma_store_stride(0)
         setup_vpm_write()
         mov(vpm, rb27)
+        if two:
+            mov(vpm, rb28)
         mov(vpm, ra28)
-        setup_dma_store(nrows=2)
+        setup_dma_store(nrows=3 if two else 2)
         start_dma_store(rb10 if glist else ra3)
         wait_dma_store()
         mutex_release()
