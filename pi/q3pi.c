@@ -43,7 +43,8 @@
 #define KMAX 9   /* most positions in one batched step (draft K + 1) */
 
 /* ---------- model ---------- */
-typedef struct { const uint8_t *p; int rows, cols; } qmat_t;   /* Q8_0: rows x cols/32 blocks of 34 bytes */
+typedef struct { const uint8_t *p; int rows, cols; const int8_t *br; } qmat_t;   /* Q8_0: rows x cols/32 blocks of 34 bytes;
+                                                                         * br: each row's exponent base (E52) */
 typedef struct {
     const float *ln_in, *ln_pa, *ln_pf, *ln_ff, *qn, *kn;
     qmat_t wq, wk, wv, wo, wg, wu, wd;
@@ -63,9 +64,10 @@ static const uint8_t *take(size_t n) {
     g_p = (const uint8_t *)a + n;
     return (const uint8_t *)a;
 }
-static qmat_t take_q(int rows, int cols) { qmat_t m = {take((size_t)rows * (cols / 32) * 34), rows, cols}; return m; }
+static qmat_t take_q(int rows, int cols) { qmat_t m = {take((size_t)rows * (cols / 32) * 34), rows, cols, NULL}; return m; }
 static const float *take_f(int n) { return (const float *)take((size_t)n * 4); }
 
+static const int8_t *row_bases(const uint8_t *p, int rows, int nb);   /* E52, below */
 static void load(const char *path) {
     int fd = open(path, O_RDONLY);
     if (fd < 0) { perror(path); exit(1); }
@@ -106,6 +108,15 @@ static void load(const char *path) {
         y->wg = take_q(FF, D); y->wu = take_q(FF, D); y->wd = take_q(D, FF);
     }
     if ((size_t)(g_p - base) > (size_t)st.st_size) { fprintf(stderr, "error: file is short\n"); exit(1); }
+#ifndef Q3_FLOATCHAIN
+    /* E52: each row's exponent base, for the exact row sum's fast form (about 1 byte per row) */
+    EMB.br = row_bases(EMB.p, EMB.rows, EMB.cols / 32);
+    LMH.br = UNTIED ? row_bases(LMH.p, LMH.rows, LMH.cols / 32) : EMB.br;
+    for (int l = 0; l < NL; l++) {
+        qmat_t *ms[7] = {&L[l].wq, &L[l].wk, &L[l].wv, &L[l].wo, &L[l].wg, &L[l].wu, &L[l].wd};
+        for (int i = 0; i < 7; i++) ms[i]->br = row_bases(ms[i]->p, ms[i]->rows, ms[i]->cols / 32);
+    }
+#endif
 }
 
 /* ---------- fp16 ---------- */
@@ -446,6 +457,56 @@ static float exact_row(const uint8_t *row, int nb, const int8_t *xq, const float
     return exact_row_big(q, e, nb);
 }
 
+/* The fast form of exact_row (the same value): each row's exponent base precomputed (br, the smallest
+ * exponent of its scales), each input's xd split once (xprep), one pass per row: the terms shifted by
+ * at most 15 into an int64. A row that needs more, or an input outside the fp16-precision domain, goes
+ * to exact_row. */
+static const int8_t *row_bases(const uint8_t *p, int rows, int nb) {
+    int8_t *br = malloc((size_t)rows);
+    for (int r = 0; r < rows; r++) {
+        int m = 127;
+        for (int b = 0; b < nb; b++) {
+            uint16_t h;
+            memcpy(&h, p + ((size_t)r * nb + b) * 34, 2);
+            int ef, mf = f16_split(h, &ef);
+            if (mf && ef < m) m = ef;
+        }
+        br[r] = (int8_t)(m == 127 ? 0 : m);
+    }
+    return br;
+}
+
+typedef struct { int ok, bx; int32_t mx[256]; int16_t er[256]; } xprep_t;
+static void xprep(xprep_t *P, const float *xd, int nb) {
+    int ex[256], bx = 1 << 30;
+    P->ok = nb <= 256;
+    for (int b = 0; b < nb && P->ok; b++) {
+        uint32_t d = f2u(xd[b]);
+        int e = (d >> 23) & 255;
+        if (!d) { P->mx[b] = 0; ex[b] = 0; continue; }
+        if ((d >> 31) || e == 0 || e == 255 || (d & 0x1fffu)) { P->ok = 0; break; }
+        P->mx[b] = (int32_t)(((d & 0x7fffffu) | 0x800000u) >> 13);
+        ex[b] = e - 137;
+        if (ex[b] < bx) bx = ex[b];
+    }
+    if (!P->ok) return;
+    if (bx == 1 << 30) bx = 0;
+    P->bx = bx;
+    for (int b = 0; b < nb; b++) P->er[b] = (int16_t)(P->mx[b] ? ex[b] - bx : 0);
+}
+
+/* term of one block, added to acc; returns 0 if its shift would exceed 15 */
+static inline int e52_add(int64_t *acc, uint16_t h, int32_t s, int br, const xprep_t *P, int b) {
+    int e16 = (h >> 10) & 31, m = h & 1023;
+    int mf = e16 ? m | 1024 : m, ef = e16 ? e16 - 25 : -24;
+    int64_t t = (int64_t)(mf * P->mx[b]) * s;          /* < 2^41; 0 if any factor is 0 */
+    int64_t sg = -(int64_t)(h >> 15);                   /* 0 or -1 */
+    t = (t ^ sg) - sg;                                  /* the scale's sign */
+    int d = ef - br + P->er[b];                         /* >= 0 whenever t != 0 */
+    *acc += (int64_t)((uint64_t)t << (d & 15));
+    return !(t && d > 15);
+}
+
 #ifdef Q3_FLOATCHAIN
 #define Q3_ROWSUM_CHAIN 1
 #endif
@@ -454,8 +515,54 @@ static float exact_row(const uint8_t *row, int nb, const int8_t *xq, const float
 static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t *xq, const float *xd) {
     int nb = W->cols / 32;
 #ifndef Q3_ROWSUM_CHAIN
-    for (int r = r0; r < r1; r++) y[r - r0] = exact_row(W->p + (size_t)r * nb * 34, nb, xq, xd);
-    return;
+    {
+        xprep_t P;
+        xprep(&P, xd, nb);
+        int r = r0;
+        if (!P.ok || !W->br) {
+            for (; r < r1; r++) y[r - r0] = exact_row(W->p + (size_t)r * nb * 34, nb, xq, xd);
+            return;
+        }
+#ifdef MATVEC_TWO_ROWS
+        for (; r + 1 < r1; r += 2) {   /* two rows per pass (E48), the activations unpacked once */
+            const uint8_t *row0 = W->p + (size_t)r * nb * 34, *row1 = row0 + (size_t)nb * 34;
+            int64_t a0 = 0, a1 = 0;
+            int ok0 = 1, ok1 = 1, br0 = W->br[r], br1 = W->br[r + 1];
+            for (int b = 0; b < nb; b++) {
+                const uint8_t *blk0 = row0 + b * 34, *blk1 = row1 + b * 34;
+                PREFETCH_W(blk0);
+                PREFETCH_W(blk1);
+                uint16_t h0, h1;
+                memcpy(&h0, blk0, 2);
+                memcpy(&h1, blk1, 2);
+                int32_t s0, s1;
+                dot32x2_i8((const int8_t *)(blk0 + 2), (const int8_t *)(blk1 + 2), xq + b * 32, &s0, &s1);
+                ok0 &= e52_add(&a0, h0, s0, br0, &P, b);
+                ok1 &= e52_add(&a1, h1, s1, br1, &P, b);
+            }
+            y[r - r0] = ok0 ? round_f32(a0 < 0, a0 < 0 ? (uint64_t)(-a0) : (uint64_t)a0, br0 + P.bx)
+                            : exact_row(row0, nb, xq, xd);
+            y[r + 1 - r0] = ok1 ? round_f32(a1 < 0, a1 < 0 ? (uint64_t)(-a1) : (uint64_t)a1, br1 + P.bx)
+                                : exact_row(row1, nb, xq, xd);
+        }
+#endif
+#pragma omp parallel for schedule(static) if (r1 - r >= 256)
+        for (int rr = r; rr < r1; rr++) {
+            const uint8_t *row = W->p + (size_t)rr * nb * 34;
+            int64_t a = 0;
+            int ok = 1, br = W->br[rr];
+            for (int b = 0; b < nb; b++) {
+                const uint8_t *blk = row + b * 34;
+                PREFETCH_W(blk);
+                uint16_t h;
+                memcpy(&h, blk, 2);
+                ok &= e52_add(&a, h, dot32_i8((const int8_t *)(blk + 2), xq + b * 32), br, &P, b);
+            }
+            y[rr - r0] = ok ? round_f32(a < 0, a < 0 ? (uint64_t)(-a) : (uint64_t)a, br + P.bx)
+                            : exact_row(row, nb, xq, xd);
+        }
+        return;
+    }
 #endif
 #ifdef MATVEC_TWO_ROWS
     /* ARMv6: two rows per pass (E48). Each row's sum is formed in the same order as
@@ -516,10 +623,8 @@ static void matmul_n(float *Y, const qmat_t *W, const int8_t *xq, const float *x
     if (n == 1 && qpu_matvec(Y, W, xq, xd, matvec_rows)) return;   /* bit-identical to the ARM (E50, E52) */
 #endif
 #ifndef Q3_ROWSUM_CHAIN
-    for (int t = 0; t < n; t++)
-        for (int r = 0; r < W->rows; r++)
-            Y[(size_t)t * W->rows + r] = exact_row(W->p + (size_t)r * (W->cols / 32) * 34, W->cols / 32,
-                                                   xq + (size_t)t * W->cols, xd + (size_t)t * (W->cols / 32));
+    for (int t = 0; t < n; t++)   /* E52: each position through the exact row sum */
+        matvec_rows(Y + (size_t)t * W->rows, W, 0, W->rows, xq + (size_t)t * W->cols, xd + (size_t)t * (W->cols / 32));
     return;
 #endif
     int nb = W->cols / 32, rows = W->rows, r0 = 0;
