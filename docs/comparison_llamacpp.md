@@ -44,8 +44,10 @@ Measured in q3pi, against the exact fp32 model (`q3lm`) on 1,792 tokens of `data
 
 | Row-sum arithmetic | KL mean | KL p99 | KL max | top-1 agreement |
 | --- | --- | --- | --- | --- |
-| per-block float chain (llama.cpp's form) | 8.04e-3 | 8.55e-2 | 0.180 | 92.4 % |
-| exact sum, one rounding (q3pi now) | **7.59e-3** | **5.75e-2** | **0.104** | **93.8 %** |
+| per-block float chain (llama.cpp's form), x86 without FMA | 6.51e-3 | 3.77e-2 | 0.062 | 94.2 % |
+| exact sum, one rounding (q3pi now), **measured on the Pi Zero** (GPU build) | **8.09e-3** | **7.27e-2** | **0.105** | **95.5 %** |
+
+The two rows differ by less than this measurement resolves: with x86's default FMA contraction the order was the reverse (8.04e-3 and 7.59e-3). q3pi uses the exact sum because each row is correctly rounded and the CPU and GPU builds give identical tokens, not because its KL is lower. The Pi's logits are bit-identical to an x86 build with `-ffp-contract=off`.
 
 The float-chain row measures the arithmetic llama.cpp uses, inside q3pi. llama.cpp itself was not scored. Most of the remaining KL comes from Q8_0 quantization of weights and activations, which both engines share.
 

@@ -117,7 +117,9 @@ A third kernel (`fused(glist=True)`, 397 instructions) takes its 16-row groups f
 | current float chain | 8.04e-3 | 8.55e-2 | 0.180 | 92.4 % |
 | **exact sum** | **7.59e-3** | **5.75e-2** | **0.104** | **93.8 %** |
 
-The exact sum is closer to the real model, most of all in the tails. The two arithmetics' logits differ by 0.23 on average (up to 4.4): the per-block rounding chain costs real accuracy. (x86 runs here use `OMP_NUM_THREADS=6`: this machine is shared, load ~29, and 16 threads collapse to 1.8 s per token.)
+**Correction (2026-12-30, E58).** These KL numbers came from x86 builds with GCC's default floating-point contraction (fused multiply-add). With `-ffp-contract=off` (no FMA), which is the arithmetic the Pi computes (the Pi GPU build's logits are bit-identical to that x86 build, all 224 x 262,144 values), the order reverses: float chain 6.51e-3 (p99 3.8e-2, max 0.062, top-1 94.2 %), exact sum **8.09e-3** (p99 7.3e-2, max 0.105, top-1 95.5 %). At this size (224 scored positions) the KL difference between the two arithmetics is noise, and its sign depends on compiler flags. **E52 is not more accurate by KL.** What E52 does give stands: every row sum correctly rounded (0.5 ulp against the float chain's worst case of 0.40 relative) and identical tokens from the CPU and GPU builds. The cause of the earlier 6.95e-3 vs 7.59e-3 puzzle: E54's RoPE rounding line was fused differently by GCC on x86; without FMA the E52 and E54 builds are bit-identical.
+
+Original text: the exact sum is closer to the real model, most of all in the tails. The two arithmetics' logits differ by 0.23 on average (up to 4.4): the per-block rounding chain costs real accuracy. (x86 runs here use `OMP_NUM_THREADS=6`: this machine is shared, load ~29, and 16 threads collapse to 1.8 s per token.)
 
 **Decision (2026-12-29): the user prefers "exact without error": E52 goes ahead on branch `e52-exact-sum`.**
 

@@ -40,7 +40,7 @@ Last update: 2026-12-30.
 | VFP short vectors | ARM VFPv2 (2002) | attention, `rmsnorm`, cluster scores, scale step | GPU build 3.60 → 4.00 tok/s with the next row, exact |
 | Modular arithmetic on a short multiplier | two's complement; 1960s–70s residue tricks | the QPU's 24-bit `mul24` gives exact int8 block sums | exact |
 | Software floating point | 1970s–80s micros without an FPU; IEEE 754 (1985) | IEEE fp32 multiply/add from integer operations on the QPU (E50e) | the whole product on the GPU, bit-identical |
-| Exact dot product (long accumulator) | Ulrich Kulisch (1970s–80s); superaccumulators | each row's sum exact in a wide integer, rounded once (E52, both builds) | closer to fp32 (KL 7.6e-3 vs 8.0e-3); GPU 4.0 → 4.41 tok/s; the new reference |
+| Exact dot product (long accumulator) | Ulrich Kulisch (1970s–80s); superaccumulators | each row's sum exact in a wide integer, rounded once (E52, both builds) | correctly rounded rows (KL to fp32 no better: 8.09e-3 on the Pi vs 6.51e-3 for the float chain without FMA, noise; E58 correction; earlier claim 7.6e-3 vs 8.0e-3); GPU 4.0 → 4.41 tok/s; the new reference |
 | Multi-word arithmetic with the carry flag | 6502/Z80 `ADC` and later | 64-bit sums on the QPU (its add/sub set C, measured) | a 64-bit add in 3 instructions |
 
 ## From compilers and systems

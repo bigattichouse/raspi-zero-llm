@@ -37,6 +37,8 @@ Plan as of 2026-12-30, branch `e55-lossy-options`. The exact build stays the def
 | FFN at 5 bits | 0.104 (14x) | 0.89 | 82.6 % |
 | FFN at 4 bits | 0.472 (62x) | 2.86 | 69.2 % |
 
+(These rows come from the x86 build with default FMA contraction; the ratios compare like with like. The Pi's own Q8 number is 8.09e-3: see the E58 correction in `gpu_next_steps.md`.)
+
 Gemma 3 270M does not tolerate plain rounding below 8 bits: even 6-bit FFN weights (about 1.1x faster) triple the KL. Fewer bits are worth building only if a smarter rounding (L3 GPTQ-style, L4 AWQ) brings them much closer to Q8. The first test of each is one KL number with this tool.
 
 ## Candidates, smallest loss first
