@@ -87,5 +87,6 @@ Last update: 2026-12-30.
 | Narrower multiplies with known widths (E51c, E51h) | 0 to 3 instructions saved |
 | Weights streamed from the SD card (E24b) | 49x slower |
 | FFN activation skipping (E25) | KL as large as Q8 itself for 8 % of the bytes |
+| Fewer bits per weight with plain rounding (llama.cpp's Q6_K / Q5_K / Q4 levels) (E55 L1) | Gemma 3 270M: FFN at 6 bits triples the KL (2.6e-2 vs 7.6e-3), 5 bits 14x, 4 bits 62x |
 | A certified 4-bit LM head (4-bit scores + per-row error bounds, exact rescoring of every row that could win; branch and bound, after Demiurge's 2-bit vocabulary pass) (E55a) | the 4-bit errors reach 8.8 logits; 65 % to 97 % of the rows would need rescoring |
 | Two rows x two prompt positions per pass on the ARM11 (E54) | exact, but 1.3 against 1.5 tok/s for prompts: four dot chains spill registers, and the shared unpacking saves less than that costs |
