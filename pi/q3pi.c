@@ -318,52 +318,142 @@ static inline void dot32x2_i8(const int8_t *a0, const int8_t *a1, const int8_t *
 #define MATVEC_TWO_ROWS 1
 #endif
 
-#ifdef Q3_EXACTSUM
-/* E52 test only (not a default): one row's sum, exact, rounded once. scale * xd is exact (both have
- * at most 11 significant bits), times the block integer (|s| < 2^19) an exact 41-bit product; the
- * products shifted to the smallest exponent fit an int64 when the spread is at most 16 (64 blocks).
- * (float) of the int64 rounds once; the power-of-two scale is exact. Otherwise: the float chain. */
-static float exact_row(const uint8_t *row, int nb, const int8_t *xq, const float *xd) {
-    uint32_t tb[64];
-    int32_t sv[64];
-    int emin = 1 << 30, ok = nb <= 64;
-    for (int b = 0; b < nb && ok; b++) {
-        uint16_t hs;
-        memcpy(&hs, row + b * 34, 2);
-        float t = h2f(hs) * xd[b];
-        tb[b] = f2u(t);
-        sv[b] = dot32_i8((const int8_t *)(row + b * 34 + 2), xq + b * 32);
-        if ((tb[b] & 0x7fffffffu) && sv[b]) {
-            int e = (tb[b] >> 23) & 255;
-            if (e == 0 || e == 255 || (tb[b] & 3)) ok = 0;
-            else if (e < emin) emin = e;
-        }
-    }
-    if (ok) {
-        int64_t acc = 0;
-        for (int b = 0; b < nb && ok; b++) {
-            if (!(tb[b] & 0x7fffffffu) || !sv[b]) continue;
-            int d = (int)((tb[b] >> 23) & 255) - emin;
-            if (d > 16) { ok = 0; break; }
-            int64_t p = (int64_t)(((tb[b] & 0x7fffffu) | 0x800000u) >> 2) * sv[b];
-            acc += (tb[b] >> 31 ? -p : p) * ((int64_t)1 << d);
-        }
-        if (ok) return emin == 1 << 30 ? 0.0f : ldexpf((float)acc, emin - 148);
-    }
-    float acc = 0;
-    for (int b = 0; b < nb; b++) {
-        uint16_t hs;
-        memcpy(&hs, row + b * 34, 2);
-        acc += h2f(hs) * xd[b] * (float)dot32_i8((const int8_t *)(row + b * 34 + 2), xq + b * 32);
-    }
-    return acc;
+/* ---------- E52: the exact row sum (the reference arithmetic, both builds) ----------
+ * y = sum over blocks b of scale_b * xd_b * s_b, computed exactly and rounded once to fp32 (round to
+ * nearest even, subnormals and overflow included). scale_b is fp16 (an 11-bit integer m_f times a
+ * power of two), xd_b is q3pi's activation scale (fp16 precision: 11 bits), s_b the block's int32
+ * dot product (|s| < 2^19). Each term is an integer of at most 41 bits times 2^e; the terms are added
+ * exactly: in an int64 when their exponents spread by at most 15 (the common case), else in a 512-bit
+ * integer. -DQ3_FLOATCHAIN restores the old per-block float chain. */
+
+/* mag >> sh, rounded to nearest, ties to even (sh may be <= 0: then exact, mag << -sh). */
+static inline uint64_t rne_shr(uint64_t mag, int sh) {
+    if (sh <= 0) return mag << -sh;
+    if (sh > 64) return 0;
+    if (sh == 64) return mag > 0x8000000000000000ull ? 1 : 0;   /* the half is 2^63; q = 0 is even */
+    uint64_t q = mag >> sh, rem = mag & ((1ull << sh) - 1), half = 1ull << (sh - 1);
+    return q + (rem > half || (rem == half && (q & 1)));
 }
+
+/* Round (-1)^neg * mag * 2^e2 (mag < 2^64) to the nearest fp32, ties to even, with subnormals and
+ * overflow to infinity: the one rounding of the exact row sum. */
+static float round_f32(int neg, uint64_t mag, int e2) {
+    uint32_t bits = 0;
+    if (mag) {
+        int top = 63 - __builtin_clzll(mag);
+        int E = top + e2 + 127;                     /* biased exponent, if the result is normal */
+        if (E >= 1) {
+            uint64_t m = rne_shr(mag, top - 23);    /* 24 bits (or 2^24 after a carry) */
+            if (m >> 24) { m >>= 1; E++; }
+            bits = E >= 255 ? 0x7f800000u : ((uint32_t)E << 23) | ((uint32_t)m & 0x7fffffu);
+        } else {
+            uint64_t m = rne_shr(mag, -(e2 + 149)); /* in units of 2^-149; 2^23 is the smallest normal */
+            bits = (uint32_t)m;
+        }
+    }
+    if (neg) bits |= 0x80000000u;
+    return u2f(bits);
+}
+
+/* scale (fp16) as m * 2^e, m an integer < 2^11 */
+static inline int f16_split(uint16_t h, int *e) {
+    int ex = (h >> 10) & 31, m = h & 1023;
+    if (ex == 0) { *e = 1 - 25; return m; }         /* subnormal (or zero) */
+    *e = ex - 25;
+    return m | 1024;
+}
+
+/* the general case: a 512-bit two's-complement integer, least significant bit 2^ebase */
+static float exact_row_big(const int64_t *q, const int *e, int n) {
+    uint32_t acc[16] = {0};
+    int ebase = 1 << 30;
+    for (int i = 0; i < n; i++) if (q[i] && e[i] < ebase) ebase = e[i];
+    if (ebase == 1 << 30) return 0.0f;
+    for (int i = 0; i < n; i++) {
+        if (!q[i]) continue;
+        int d = e[i] - ebase;                       /* 0 .. ~290 for fp16 x fp32 exponents: < 512 - 128 */
+        uint64_t mag = q[i] < 0 ? (uint64_t)(-q[i]) : (uint64_t)q[i];
+        uint32_t limb[4] = {(uint32_t)mag, (uint32_t)(mag >> 32), 0, 0};
+        int w = d / 32, b = d % 32;
+        uint32_t sh[4];
+        sh[0] = limb[0] << b;
+        sh[1] = (limb[1] << b) | (b ? limb[0] >> (32 - b) : 0);
+        sh[2] = b ? limb[1] >> (32 - b) : 0;
+        sh[3] = 0;
+        uint64_t c = 0;
+        if (q[i] > 0) {
+            for (int k = 0; k < 16 - w; k++) {
+                c += (uint64_t)acc[w + k] + (k < 4 ? sh[k] : 0);
+                acc[w + k] = (uint32_t)c; c >>= 32;
+            }
+        } else {
+            int64_t br = 0;
+            for (int k = 0; k < 16 - w; k++) {
+                int64_t t = (int64_t)acc[w + k] - (k < 4 ? sh[k] : 0) + br;
+                acc[w + k] = (uint32_t)t; br = t < 0 ? -1 : 0;
+            }
+        }
+    }
+    int neg = acc[15] >> 31;
+    if (neg) {                                      /* magnitude of a negative value */
+        uint64_t c = 1;
+        for (int k = 0; k < 16; k++) { c += (uint32_t)~acc[k]; acc[k] = (uint32_t)c; c >>= 32; }
+    }
+    int topw = 15;
+    while (topw >= 0 && !acc[topw]) topw--;
+    if (topw < 0) return 0.0f;
+    /* the top 64 bits, the rest as a sticky bit in bit 0 */
+    int tb = 31 - __builtin_clz(acc[topw]) + 32 * topw;     /* top bit index */
+    int lo = tb - 62;                                        /* keep bits lo .. tb (63 bits) */
+    uint64_t mag = 0;
+    int sticky = 0;
+    for (int bit = tb; bit >= (lo > 0 ? lo : 0); bit--) mag = (mag << 1) | ((acc[bit / 32] >> (bit % 32)) & 1);
+    for (int bit = (lo > 0 ? lo : 0) - 1; bit >= 0 && !sticky; bit--) sticky = (acc[bit / 32] >> (bit % 32)) & 1;
+    int e2 = ebase + (lo > 0 ? lo : 0);
+    if (sticky) { mag = (mag << 1) | 1; e2--; }             /* below every rounding position */
+    return round_f32(neg, mag, e2);
+}
+
+static float exact_row(const uint8_t *row, int nb, const int8_t *xq, const float *xd) {
+    int64_t q[256];
+    int e[256], emin = 1 << 30, emax = -(1 << 30), fast = nb <= 256;
+    for (int b = 0; b < nb && b < 256; b++) {
+        uint16_t hs;
+        memcpy(&hs, row + b * 34, 2);
+        int ef, mf = f16_split(hs, &ef);
+        int32_t s = dot32_i8((const int8_t *)(row + b * 34 + 2), xq + b * 32);
+        uint32_t d = f2u(xd[b]);
+        int ex = (d >> 23) & 255;
+        int64_t mx;
+        int ed;
+        if (ex == 0) { mx = d & 0x7fffff; ed = 1 - 150; }   /* subnormal xd (or zero) */
+        else { mx = (d & 0x7fffff) | 0x800000; ed = ex - 150; }
+        if (mx && !(mx & 0x1fff)) { mx >>= 13; ed += 13; }  /* fp16 precision: an 11-bit integer */
+        else if (mx) fast = 0;
+        int64_t v = (int64_t)mf * mx * s;                   /* exact: < 2^(11 + 24 + 19) */
+        if (hs & 0x8000) v = -v;
+        if (d >> 31) v = -v;
+        q[b] = v;
+        e[b] = ef + ed;
+        if (v) { if (e[b] < emin) emin = e[b]; if (e[b] > emax) emax = e[b]; }
+    }
+    if (emin == 1 << 30) return 0.0f;
+    if (fast && emax - emin <= 15) {                         /* |terms| < 2^41, x 2^15, x 64 < 2^63 */
+        int64_t acc = 0;
+        for (int b = 0; b < nb; b++) if (q[b]) acc += q[b] * ((int64_t)1 << (e[b] - emin));
+        return round_f32(acc < 0, acc < 0 ? (uint64_t)(-acc) : (uint64_t)acc, emin);
+    }
+    return exact_row_big(q, e, nb);
+}
+
+#ifdef Q3_FLOATCHAIN
+#define Q3_ROWSUM_CHAIN 1
 #endif
 
 /* y[r] = sum over blocks of dw * dx * (int32 dot of 32 int8 pairs), rows [r0, r1). */
 static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t *xq, const float *xd) {
     int nb = W->cols / 32;
-#ifdef Q3_EXACTSUM
+#ifndef Q3_ROWSUM_CHAIN
     for (int r = r0; r < r1; r++) y[r - r0] = exact_row(W->p + (size_t)r * nb * 34, nb, xq, xd);
     return;
 #endif
@@ -419,7 +509,7 @@ static void matvec(float *y, const qmat_t *W, const int8_t *xq, const float *xd)
  * activation vectors (xq[t] has W->cols values, xd[t] W->cols/32 scales). The
  * arithmetic for each (t, r) is the same as matvec_rows, so results are identical. */
 static void matmul_n(float *Y, const qmat_t *W, const int8_t *xq, const float *xd, int n) {
-#ifdef Q3_EXACTSUM
+#ifndef Q3_ROWSUM_CHAIN
     for (int t = 0; t < n; t++)
         for (int r = 0; r < W->rows; r++)
             Y[(size_t)t * W->rows + r] = exact_row(W->p + (size_t)r * (W->cols / 32) * 34, W->cols / 32,
