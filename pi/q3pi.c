@@ -896,9 +896,52 @@ static int cmp_cluster(const void *a, const void *b) {
 
 /* Greedy argmax of the LM head for the normed hidden state already quantized in
  * xq, xd (one position). Returns the vocabulary-sorted index. */
+/* Scoring (--score, --tasks): LOG holds the whole distribution the configuration decodes from. With
+ * --cull F the rows outside the chosen clusters are -inf (the culled model's distribution); the
+ * cluster choice is the decoding one (scores descending, the lower index first on ties). */
+static int g_scoring;
+static const float *g_sort_cs2;
+static int cmp_cluster2(const void *a, const void *b) {
+    int i = *(const int *)a, j = *(const int *)b;
+    float x = g_sort_cs2[i], y = g_sort_cs2[j];
+    if (x > y) return -1;
+    if (x < y) return 1;
+    return (i > j) - (i < j);
+}
+static int lm_scoring(const float *hn, const int8_t *xq, const float *xd) {
+    matvec(LOG, &LMH, xq, xd);
+    if (g_cull > 0) {
+        static int ord[4096];
+        static uint8_t keep[1 << 20];
+        if (NCLU > 4096 || V > (1 << 20)) { fprintf(stderr, "error: scoring with culling: shape\n"); exit(1); }
+        if (!dot8_centroids(CS, hn))
+            for (int c = 0; c < NCLU; c++) {
+                float sc = 0;
+                const float *ce = CENT + (size_t)c * D;
+                for (int i = 0; i < D; i++) sc += ce[i] * hn[i];
+                CS[c] = sc;
+            }
+        for (int k = 0; k < NCLU; k++) ord[k] = k;
+        g_sort_cs2 = CS;
+        qsort(ord, (size_t)NCLU, sizeof ord[0], cmp_cluster2);
+        memset(keep, 0, (size_t)V);
+        int want = (int)(g_cull * V), got = 0;
+        for (int k = 0; k < NCLU && got < want; k++) {
+            int c = ord[k];
+            memset(keep + CSTART[c], 1, (size_t)(CSTART[c + 1] - CSTART[c]));
+            got += CSTART[c + 1] - CSTART[c];
+        }
+        for (int i = 0; i < V; i++) if (!keep[i]) LOG[i] = -INFINITY;
+    }
+    int best = 0;
+    for (int i = 1; i < V; i++) if (LOG[i] > LOG[best]) best = i;
+    return best;
+}
+
 static int lm_argmax(const float *hn, const int8_t *xq, const float *xd) {
     int best = 0;
     float bv = -INFINITY;
+    if (g_scoring) return lm_scoring(hn, xq, xd);
     if (g_cull <= 0) {
 #ifdef Q3_QPU
         if (!getenv("Q3QPU_NOARGMAX") && qpu_argmax(&LMH, xq, xd, &best)) return best;   /* E50i */
@@ -1093,7 +1136,7 @@ static int read_line(FILE *f, int *ids, int max) {
 
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: q3pi MODEL.q3pi [--prompts FILE] [--n N] [--cull F] [--ctx N] [--out FILE]\n"); return 2; }
-    const char *prompts = "data/prompts.ids", *outp = NULL, *draftp = NULL, *scorep = NULL, *dumpp = NULL;
+    const char *prompts = "data/prompts.ids", *outp = NULL, *draftp = NULL, *scorep = NULL, *dumpp = NULL, *tasksp = NULL;
     int dstride = 8;
     int ngen = 64, kdraft = 3;
     for (int i = 2; i < argc; i++) {
@@ -1105,6 +1148,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--draft") && i + 1 < argc) draftp = argv[++i];
         else if (!strcmp(argv[i], "--k") && i + 1 < argc) kdraft = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--score") && i + 1 < argc) scorep = argv[++i];
+        else if (!strcmp(argv[i], "--tasks") && i + 1 < argc) tasksp = argv[++i];
         else if (!strcmp(argv[i], "--dump-logits") && i + 2 < argc) { dumpp = argv[++i]; dstride = atoi(argv[++i]); }
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
     }
@@ -1154,7 +1198,8 @@ int main(int argc, char **argv) {
         while (ns < (int)(sizeof sids / sizeof sids[0]) && fscanf(sf, "%d", &sids[ns]) == 1) ns++;
         fclose(sf);
         if (ns > CTX) { fprintf(stderr, "error: %d tokens, --ctx %d\n", ns, CTX); return 1; }
-        g_cull = 0;
+        if (g_cull < 0 || !cull_given) g_cull = 0;   /* --cull F: the culled model's distribution */
+        g_scoring = 1;
         model_use(&mt);
         float *tok = malloc((size_t)V * 4);
         double ts = now();
@@ -1167,6 +1212,50 @@ int main(int argc, char **argv) {
         }
         if (df) fclose(df);
         fprintf(stderr, "scored %d tokens in %.1f s\n", ns, now() - ts);
+        return 0;
+    }
+    if (tasksp) {   /* lines "context ids | continuation ids": print "sum_logprob n_tokens" (as q3lm --score) */
+        FILE *tf = fopen(tasksp, "r");
+        FILE *of = outp ? fopen(outp, "w") : stdout;
+        if (!tf || !of) { perror(tasksp); return 1; }
+        if (!cull_given) g_cull = 0;
+        g_scoring = 1;
+        model_use(&mt);
+        static char line[1 << 16];
+        static int tok[4096], prev[4096];
+        int nprev = 0;
+        double ts = now();
+        long nl = 0;
+        while (fgets(line, sizeof line, tf)) {
+            char *bar = strchr(line, '|');
+            if (!bar) continue;
+            *bar = 0;
+            int nc = 0, nt = 0;
+            for (char *q = strtok(line, " \n"); q; q = strtok(NULL, " \n")) if (nc < 4096) tok[nc++] = atoi(q);
+            nt = nc;
+            for (char *q = strtok(bar + 1, " \n"); q; q = strtok(NULL, " \n")) if (nt < 4096) tok[nt++] = atoi(q);
+            if (nc < 1 || nt <= nc || nt > CTX) { fprintf(of, "nan 0\n"); continue; }
+            /* the KV cache already holds the previous line's tokens: keep the shared context prefix */
+            int keep = 0;
+            while (keep < nprev && keep < nc - 1 && prev[keep] == tok[keep]) keep++;
+            for (int p = keep; p < nc - 1; p++) step_cache(tok[p], p);
+            double sum = 0;
+            for (int p = nc - 1; p < nt - 1; p++) {
+                step(tok[p], p);
+                float m = -INFINITY;
+                for (int i = 0; i < V; i++) if (LOG[i] > m) m = LOG[i];
+                double z = 0;
+                for (int i = 0; i < V; i++) if (LOG[i] > -INFINITY) z += exp((double)LOG[i] - m);
+                sum += (double)LOG[POS_OF[tok[p + 1]]] - m - log(z);
+            }
+            fprintf(of, "%.6f %d\n", sum, nt - nc);
+            memcpy(prev, tok, sizeof(int) * (size_t)(nc - 1));
+            nprev = nc - 1;
+            nl++;
+        }
+        fclose(tf);
+        if (outp) fclose(of);
+        fprintf(stderr, "scored %ld task lines in %.1f s\n", nl, now() - ts);
         return 0;
     }
     FILE *pf = fopen(prompts, "r");

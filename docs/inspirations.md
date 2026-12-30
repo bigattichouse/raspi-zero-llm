@@ -72,7 +72,9 @@ Last update: 2026-12-30.
 | Lever | Source | Status |
 | --- | --- | --- |
 | Activation-aware 4-bit (AWQ), SmoothQuant, SIMD-friendly 4-bit layouts | TinyChatEngine (MIT Han Lab) | the next lossy step (4-bit weights): KL test first |
-| Tensor parallelism across devices with a star all-reduce | TPI-LLM (Li, Feng, Guizani, Yu, 2024) | idea: two Pi Zeros (a model too big for one) |
+| Tensor parallelism across devices with a star all-reduce | TPI-LLM (Li, Feng, Guizani, Yu, 2024) | idea: several Pi Zeros; exact by exchanging the E52 integer accumulators ([`ideas_multi_zero.md`](ideas_multi_zero.md)) |
+| Pipeline parallelism (layer stages) | GPipe-style stages | idea: one message per board boundary; makes Qwen3-0.6B / 1.7B fit, not faster |
+| Early-middle token states readable across models after a rotation | `../Platonic-Context` (the author's project) | idea: a small-model to large-model hand-off between boards (speculative, lossy) |
 | 2-bit pass over the whole vocabulary | Demiurge (Aero-by-AI) | idea: a bounded form of culling |
 | Ternary core + hashed n-gram memory | ZynqGPT-885K | idea: capability per byte on a potato |
 | BM25 passage selection | Pocket LLM for Android; E31 | planned |
