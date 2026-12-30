@@ -6,19 +6,34 @@ Plan as of 2026-12-30, branch `e55-lossy-options`. The exact build stays the def
 
 | Option | Switch | Speed (GPU build) | Quality |
 | --- | --- | --- | --- |
-| Vocabulary culling | `--cull 0.6` | 4.43 → 4.83 tok/s | no answer changed in 45 prompts (CPU build, E48); the same tokens as the CPU build's cull |
+| Vocabulary culling | `--cull 0.6` | 4.43 → 4.87 tok/s | 1 of 40 chat answers changed (E58); no change in E48's 45 prompts; the same tokens as the CPU build's cull |
 | | `--cull 0.3` | faster (see below) | 33 of 40 answers identical (E48) |
 
-**L2 measured (2026-12-30):** answers identical to the exact head on the 40 chat prompts x 64 tokens (x86, the same arithmetic), and the GPU build's decode on the Pi (5 prompts x 32):
+**L2 measured (2026-12-30, E58, the Pi's arithmetic).** Four levels per option (`tools/lossy_eval.py`): the
+fp32 probability mass the culled head keeps (1,792-token text, every 8th position), top-1 against fp32,
+answers identical to the exact head (40 chat prompts × 64 tokens), and task accuracy (ARC-Easy and HellaSwag,
+500 items each, log-likelihood scoring; paired difference with a 95 % bootstrap interval). x86 build with
+`-ffp-contract=off`, which is bit-identical to the Pi (the changed 0.6 answer below was rerun on the Pi's GPU
+build: the same tokens). Decode: GPU build on the Pi, 5 prompts × 32.
 
-| `--cull` | identical answers (of 40) | GPU decode | vs exact (4.43) |
-| --- | --- | --- | --- |
-| 0.6 (default when asked) | **40** | 4.87 tok/s | 1.10x |
-| 0.5 | 38 | 5.09 tok/s | 1.15x |
-| 0.4 | 36 | 5.41 tok/s | 1.22x |
-| 0.3 | 31 | 5.67 tok/s | 1.28x |
+| `--cull` | fp32 mass kept (min) | top-1 | answers identical | ARC-Easy | HellaSwag | GPU decode | Band |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| exact | 100 % | 95.5 % | 40 / 40 | 53.4 % | 37.8 % | 4.43 tok/s | reference |
+| 0.6 | 99.98 % (98.3 %) | 95.5 % | **39 / 40** | +0.2 (−0.6 to +1.0) | −0.6 (−1.4 to +0.0) | 4.87 (1.10x) | small |
+| 0.5 | 99.95 % (97.5 %) | 95.5 % | 39 / 40 | −0.8 (−2.0 to +0.4) | −0.6 (−1.8 to +0.4) | 5.09 (1.15x) | small |
+| 0.4 | 99.42 % (0.03 %) | 95.1 % | 37 / 40 | −1.4 (−3.0 to +0.0) | −1.6 (−3.4 to +0.2) | 5.41 (1.22x) | costly |
+| 0.3 | 99.18 % (0.03 %) | 95.1 % | 31 / 40 | −2.0 (−4.0 to +0.0) | **−3.8 (−6.6 to −1.0)** | 5.67 (1.28x) | costly |
 
-`--cull 0.6` changed no answer here either (85 prompts without a change so far, with E48's 45). Below 0.6 every step costs answers.
+Bands: **small** = no task change outside its interval and at most 1 answer of 40 changed; **costly** = a
+task loss at or beyond the edge of its interval, or several answers changed. From 0.4 down, some positions
+keep almost none of the fp32 mass (minimum 0.03 %): the culled clusters sometimes miss the right token
+entirely.
+
+**Correction:** before E58, `--cull 0.6` was reported as changing no answer (85 prompts). With the Pi's
+arithmetic it changes 1 of the 40 chat prompts, and the change is a real error: "How do I reverse a string in
+Python?" ends in `return input_string[::-1]` with the exact head and in `return input_string.zfill(...` with
+`--cull 0.6`. (The earlier 40 of 40 came from an x86 build with FMA contraction, a slightly different
+arithmetic.) `--cull 0.6` stays a reasonable opt-in, not a free one.
 
 ## Measured, does not work
 
@@ -36,6 +51,8 @@ Plan as of 2026-12-30, branch `e55-lossy-options`. The exact build stays the def
 | every layer matrix at 6 bits | 4.5e-2 (6x) | 0.32 | 89.7 % |
 | FFN at 5 bits | 0.104 (14x) | 0.89 | 82.6 % |
 | FFN at 4 bits | 0.472 (62x) | 2.86 | 69.2 % |
+
+(These rows come from the x86 build with default FMA contraction; the ratios compare like with like. The Pi's own Q8 number is 8.09e-3: see the E58 correction in `gpu_next_steps.md`.)
 
 Gemma 3 270M does not tolerate plain rounding below 8 bits: even 6-bit FFN weights (about 1.1x faster) triple the KL. Fewer bits are worth building only if a smarter rounding (L3 GPTQ-style, L4 AWQ) brings them much closer to Q8. The first test of each is one KL number with this tool.
 

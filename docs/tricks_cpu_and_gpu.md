@@ -30,14 +30,14 @@ For comparison: **llama.cpp** on the same board (master `6790357d4`, Gemma 3 270
 | --- | --- | --- | --- | --- |
 | CPU, plain C | 0.25 tok/s | 4,008 | 1.0x | reference |
 | CPU, all exact tricks (E48) | 0.65 tok/s | 1,537 | 2.61x | identical |
-| CPU, + vocabulary culling 60 % (lossy) | 0.81 tok/s | | 3.2x | no answer changed in 45 prompts |
+| CPU, + vocabulary culling 60 % (lossy) | 0.81 tok/s | | 3.2x | no answer changed in 45 prompts; 1 of 40 chat prompts changed (E58) |
 | CPU, + culling 30 % (lossy) | 1.03 tok/s | | 4.1x | 33 of 40 answers identical |
 | GPU build, exact (E50f) | 2.74 tok/s | 365 | 11x | identical, 139 of 139 tokens |
 | GPU build, exact (E50g–k: argmax on the GPU, stacked launches, scheduled loop) | 3.30 tok/s | 303 | 13x | identical |
 | GPU build, exact (E51b-d: exact short multiply, 6-instruction word loop) | 3.57 tok/s | 280 | 14x | identical |
 | **GPU build, exact (E51f-g: reliable CMA fit, attention and quantization in VFP vectors)** | **4.00 tok/s** | **250** | **16x** | **identical** |
 | GPU build, `--cull 0.6` (E51i-j: vector centroid scoring, masked argmax on the GPU) | 4.45 tok/s | 225 | 18x | the same as the CPU build's `--cull 0.6` |
-| **GPU build, exact sum (E52: the new reference, both builds)** | **4.41 tok/s** | **227** | **18x** | **identical to the E52 CPU build; closer to fp32 (KL 7.6e-3 vs 8.0e-3)** |
+| **GPU build, exact sum (E52: the new reference, both builds)** | **4.41 tok/s** | **227** | **18x** | **identical to the E52 CPU build; correctly rounded rows; KL to fp32 not lower (8.09e-3 on the Pi vs 6.51e-3 float chain without FMA: noise, E58 correction)** |
 | GPU build, exact sum, `--cull 0.6` | 4.80 tok/s | 208 | 19x | the same as the E52 CPU build's `--cull 0.6` |
 
 Prompt processing (E53, no LM head before the last prompt token, tokens identical): GPU build 4.5 → **8.3 tok/s**, CPU build 0.6 → **1.3 tok/s**.

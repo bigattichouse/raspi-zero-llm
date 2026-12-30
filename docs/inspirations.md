@@ -15,7 +15,7 @@ Last update: 2026-12-30.
 | Fast inverse square root (table seed + Newton step) | Quake III (1999) | 1/sqrt, 1/x in norms | at the noise floor; on |
 | Exponent-bit exp | Schraudolph (1999) | softmax | at the noise floor; on |
 | Lookup tables with interpolation | 1980s demo sine tables | GELU, SiLU | at the noise floor; on |
-| Potentially visible sets | Quake (1996) | culling the vocabulary (`--cull`) | lossy: 1.25x CPU; GPU build 4.43 → 4.87 (0.6, 40 of 40 chat answers identical), 5.09 (0.5, 38), 5.41 (0.4, 36), 5.67 tok/s (0.3, 31) |
+| Potentially visible sets | Quake (1996) | culling the vocabulary (`--cull`) | lossy: 1.25x CPU; GPU build 4.43 → 4.87 (0.6, 39 of 40 chat answers identical, E58), 5.09 (0.5, 39), 5.41 (0.4, 36), 5.67 tok/s (0.3, 31) |
 | Span buffer (zero overdraw) | Quake | skipping tiny attention terms | tested, KL ~1e-6 |
 | Level of detail, mipmapping | flight simulators; Williams (1983) | int8 keys/values for old context | tested |
 | Band rendering, double buffering | Pip3D (ESP32-S3) | readahead while computing | planned (E47a) |
@@ -40,7 +40,7 @@ Last update: 2026-12-30.
 | VFP short vectors | ARM VFPv2 (2002) | attention, `rmsnorm`, cluster scores, scale step | GPU build 3.60 → 4.00 tok/s with the next row, exact |
 | Modular arithmetic on a short multiplier | two's complement; 1960s–70s residue tricks | the QPU's 24-bit `mul24` gives exact int8 block sums | exact |
 | Software floating point | 1970s–80s micros without an FPU; IEEE 754 (1985) | IEEE fp32 multiply/add from integer operations on the QPU (E50e) | the whole product on the GPU, bit-identical |
-| Exact dot product (long accumulator) | Ulrich Kulisch (1970s–80s); superaccumulators | each row's sum exact in a wide integer, rounded once (E52, both builds) | closer to fp32 (KL 7.6e-3 vs 8.0e-3); GPU 4.0 → 4.41 tok/s; the new reference |
+| Exact dot product (long accumulator) | Ulrich Kulisch (1970s–80s); superaccumulators | each row's sum exact in a wide integer, rounded once (E52, both builds) | correctly rounded rows (KL to fp32 no better: 8.09e-3 on the Pi vs 6.51e-3 for the float chain without FMA, noise; E58 correction; earlier claim 7.6e-3 vs 8.0e-3); GPU 4.0 → 4.41 tok/s; the new reference |
 | Multi-word arithmetic with the carry flag | 6502/Z80 `ADC` and later | 64-bit sums on the QPU (its add/sub set C, measured) | a 64-bit add in 3 instructions |
 
 ## From compilers and systems
@@ -72,7 +72,9 @@ Last update: 2026-12-30.
 | Lever | Source | Status |
 | --- | --- | --- |
 | Activation-aware 4-bit (AWQ), SmoothQuant, SIMD-friendly 4-bit layouts | TinyChatEngine (MIT Han Lab) | the next lossy step (4-bit weights): KL test first |
-| Tensor parallelism across devices with a star all-reduce | TPI-LLM (Li, Feng, Guizani, Yu, 2024) | idea: two Pi Zeros (a model too big for one) |
+| Tensor parallelism across devices with a star all-reduce | TPI-LLM (Li, Feng, Guizani, Yu, 2024) | idea: several Pi Zeros; exact by exchanging the E52 integer accumulators ([`ideas_multi_zero.md`](ideas_multi_zero.md)) |
+| Pipeline parallelism (layer stages) | GPipe-style stages | idea: one message per board boundary; makes Qwen3-0.6B / 1.7B fit, not faster |
+| Early-middle token states readable across models after a rotation | `../Platonic-Context` (the author's project) | idea: a small-model to large-model hand-off between boards (speculative, lossy) |
 | 2-bit pass over the whole vocabulary | Demiurge (Aero-by-AI) | idea: a bounded form of culling |
 | Ternary core + hashed n-gram memory | ZynqGPT-885K | idea: capability per byte on a potato |
 | BM25 passage selection | Pocket LLM for Android; E31 | planned |

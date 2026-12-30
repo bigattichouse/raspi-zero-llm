@@ -4,7 +4,7 @@ A running list, for an article, of the old techniques this project uses or has t
 
 Status: **on** (in the current Raspberry Pi Zero build of `q3pi`), **off** (available, not used by default), **set aside** (tested; wins only on other hardware or not at all).
 
-Last update: 2026-12-29 (E48 complete; E50f: q3pi on the Pi Zero's GPU, 2.74 tok/s exact). The CPU and GPU builds side by side: [`tricks_cpu_and_gpu.md`](tricks_cpu_and_gpu.md). Every lever with its source: [`inspirations.md`](inspirations.md).
+Last update: 2026-12-30 (E58: the FMA trap and the E52 KL correction; E50–E54: GPU build 4.43 tok/s exact). The CPU and GPU builds side by side: [`tricks_cpu_and_gpu.md`](tricks_cpu_and_gpu.md). Every lever with its source: [`inspirations.md`](inspirations.md).
 
 ## Number formats and memory
 
@@ -12,6 +12,7 @@ Last update: 2026-12-29 (E48 complete; E50f: q3pi on the Pi Zero's GPU, 2.74 tok
 | --- | --- | --- | --- | --- |
 | Block floating point | 1970s DSPs; NICAM digital audio (1980s) | Q8_0: 32 int8 weights share one fp16 scale. The activations get the same treatment, so the inner loop is integer only | on | Model 3.8x smaller than fp32 (Gemma 3 270M: 290 MB); KL 2.7e-3, no measurable task accuracy change |
 | Memory-mapped files | 1980s Unix (`mmap`) | The model file is used in place; the OS pages weights in as they are touched | on | Load time 0.00–0.02 s on the Pi Zero |
+| Reproducible floating point: no fused multiply-add | the x87 excess-precision trap (1980s: results that change with register spills); FMA in IEEE 754-2008 | x86 reference builds use `-ffp-contract=off`, so they compute what the Pi's VFPv2 computes (it has no fused multiply-add) | on (x86 checks, from E58) | The Pi's logits bit-identical to the x86 build. With GCC's default contraction, one changed rounding line moved the measured KL by 9 % and reversed the E52 comparison |
 
 ## Cheap math
 
@@ -70,5 +71,5 @@ Last update: 2026-12-29 (E48 complete; E50f: q3pi on the Pi Zero's GPU, 2.74 tok
 | Binary angles | Pip3D; 1980s games (BAMs) | Angles as integers that wrap for free; RoPE without range reduction (E47b) | planned | — |
 
 | Modular arithmetic to stretch a short multiplier | two's-complement wrap-around; residue tricks in 1960s–70s machines | The QPU's `mul24` uses only 24 bits, so a negative int8 x acts as x + 2^24. A block sum is under 2^23, so its low 24 bits, sign-extended, are exact; unsigned weights (w + 128) are corrected by 128 × sum(x) | on (in the E50c kernel) | Exact block integers on real Gemma matrices; no floats on the GPU |
-| Exact dot product (long accumulator) | Ulrich Kulisch (1970s–80s); superaccumulators | The row sum added exactly in a wide integer and rounded once (E52): int64 in the common case, 512 bits in general, on the ARM and (64-bit, carry flag) on the QPUs | on (branch `e52-exact-sum`, both builds) | More accurate than the per-block float chain (KL to fp32 7.6e-3 vs 8.0e-3; worst row 0.5 ulp vs 0.40 relative). GPU build 4.0 → 4.41 tok/s; CPU build 0.64 → 0.61 |
+| Exact dot product (long accumulator) | Ulrich Kulisch (1970s–80s); superaccumulators | The row sum added exactly in a wide integer and rounded once (E52): int64 in the common case, 512 bits in general, on the ARM and (64-bit, carry flag) on the QPUs | on (branch `e52-exact-sum`, both builds) | Each row correctly rounded (worst row 0.5 ulp vs 0.40 relative for the float chain). KL to fp32 is not lower: 8.09e-3 on the Pi vs 6.51e-3 for the float chain without FMA, within noise (E58 correction; the earlier 7.6e-3 vs 8.0e-3 came from x86 FMA builds). GPU build 4.0 → 4.41 tok/s; CPU build 0.64 → 0.61 |
 | Software floating point | 1970s–80s micros without an FPU (Apple II and C64 BASIC, `libgcc` soft-float); IEEE 754 (1985) | The QPU's float unit rounds differently from the ARM, so IEEE fp32 multiply and add are built from integer operations (four 12-bit `mul24` partial products, `clz`, guard and sticky bits) | on (E50e kernel, branch `e50-qpu`) | Bit-identical matrix-vector products on real Gemma matrices; 2048x640 in 1.46 ms on the GPU against about 7 ms on the ARM |

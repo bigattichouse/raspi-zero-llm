@@ -1,0 +1,2 @@
+loaded pi/gemma-3-270m-q8.q3pi: gemma3 D=640 layers=18 V=262144 in 0.02 s
+scored 1792 tokens in 34.8 s
