@@ -27,7 +27,8 @@ NQPU = 12
 SF = int(os.environ.get('E50_SF', 3))
 SHORT1 = os.environ.get('E51_SHORT1', '1') == '1'   # scale * xd exact in one mul24 (E51b)
 E52 = os.environ.get('E52', '1') == '1'             # the exact row sum (E52): the reference arithmetic
-XALIAS = os.environ.get('E52_XALIAS', '0') == '1'  # read the x stream through the L2 (test)   # timing only: how many of the 3 float steps to emit
+XALIAS = os.environ.get('E52_XALIAS', '0') == '1'  # read the x stream through the L2 (test)
+DROP = os.environ.get('E53_DROP', '')            # timing only (wrong results): noscale, nox, nofloat   # timing only: how many of the 3 float steps to emit
 INFLIGHT = int(os.environ.get("E50_INFLIGHT", 4))   # weight requests in flight per QPU
 
 
@@ -109,7 +110,8 @@ def fused(asm, argmax=False, glist=False):
     if E52:
         mov(ra27, 0)                    # E52: the high word
     L.block
-    mov(tmu1_s, ra2)                    # this block's 16 scales
+    if 'noscale' not in DROP:
+        mov(tmu1_s, ra2)                # this block's 16 scales
     iadd(ra2, ra2, rb1, set_flags=False)
     mov(r2, 0).mov(r1, 0)
     nop(sig='load tmu0')
@@ -117,26 +119,32 @@ def fused(asm, argmax=False, glist=False):
         w = ra10 if j % 2 == 0 else ra11
         mov(w, r4).mov(tmu0_s, r0)
         iadd(r0, r0, rb1, set_flags=False)   # also the gap before reading w
-        iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack('8a'), uniform)   # + the last word's last product
-        iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack('8b'), uniform)
-        iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack('8c'), uniform)
+        iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack('8a'), rb1 if 'nox' in DROP else uniform)   # + the last word's last product
+        iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack('8b'), rb1 if 'nox' in DROP else uniform)
+        iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack('8c'), rb1 if 'nox' in DROP else uniform)
         if j < 7:
-            iadd(r2, r2, r1, set_flags=False, sig='load tmu0').imul24(r1, w.unpack('8d'), uniform)
+            iadd(r2, r2, r1, set_flags=False, sig='load tmu0').imul24(r1, w.unpack('8d'), rb1 if 'nox' in DROP else uniform)
         else:
-            iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack('8d'), uniform)
+            iadd(r2, r2, r1, set_flags=False).imul24(r1, w.unpack('8d'), rb1 if 'nox' in DROP else uniform)
     iadd(r2, r2, r1, set_flags=False)
     shl(r2, r2, 8, set_flags=False)
     asr(r2, r2, 8, set_flags=False)
-    isub(r2, r2, uniform, set_flags=False)   # the exact block integer
+    isub(r2, r2, rb1 if 'nox' in DROP else uniform, set_flags=False)   # the exact block integer
     if E52:
         mov(rb26, r2)                        # s, |s| < 2^19
-        mov(rb25, uniform)                   # X = m_x << 21 | exponent offset of xd
-        nop(sig='load tmu1')
-        mov(ra25, r4)                        # F = m_f << 21 | sign << 20 | exponent offset << 12
+        mov(rb25, rb1 if 'nox' in DROP else uniform)   # X = m_x << 21 | exponent offset of xd
+        if 'noscale' in DROP:
+            mov(ra25, r2)
+        else:
+            nop(sig='load tmu1')
+            mov(ra25, r4)                    # F = m_f << 21 | sign << 20 | exponent offset << 12
         o.last_w = 'ra25'
-        o.begin(pool=[r for r in fm + fa if r.name not in ('r1', 'r2')])
-        emit_e52_block(o, ra25, rb25, rb26, rb27, ra27, ra28, fm)
-        o.end()
+        if 'nofloat' not in DROP:
+            o.begin(pool=[r for r in fm + fa if r.name not in ('r1', 'r2')])
+            emit_e52_block(o, ra25, rb25, rb26, rb27, ra27, ra28, fm)
+            o.end()
+        else:
+            o('iadd', rb27, rb27, ra25)
     else:
         itof(rb26, r2, set_flags=False)      # exact: |integer| < 2^22
         mov(rb25, uniform)                   # xd[b]
