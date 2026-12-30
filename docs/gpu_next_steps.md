@@ -110,7 +110,30 @@ A third kernel (`fused(glist=True)`, 397 instructions) takes its 16-row groups f
 
 **Measured accumulator width (2026-12-29).** The exponent spread of the activation scales `xd` within one input vector, over every QPU call of a 5 prompts x 32 run (34,104 vectors): 0: 5, 1: 162, 2: 1,973, 3: 5,885, 4: 5,814, 5: 3,037, 6: 961, 7: 200, 8: 37, 9: 20, 10: 10; none above 10. With the weight scales' spread (at most 4 within a row), a 41-bit product and a sum of up to 64 blocks (6 bits), the exact sum needs about 41 + 14 + 6 = **61 bits: a two-word (64-bit) accumulator** covers every vector seen. A row that does not fit is flagged and redone on the ARM. Two words make the per-block cost smaller still (a 64-bit add with carry).
 
-**Agreement and accuracy, measured (2026-12-29, x86, `-DQ3_EXACTSUM`, a test-only build option in `pi/q3pi.c`).** 40 chat prompts x 64 tokens, full LM head, against the current build: 16 of 40 identical; the others diverge at tokens 0, 0, 1, 3, 7, 10, 17 ... 62 (1,246 of 1,934 tokens before the first difference). Against a `long double` sum of the same products (2 prompts, 16 M rows): **the exact sum's largest relative error is 5.96e-8 (half an ulp: correctly rounded); the current float chain's is 0.40**, on rows whose blocks cancel. The divergences come from the current reference's error, not from the new one. Still to measure: KL against the fp32 model on the evaluation set, and task accuracy.
+**Agreement and accuracy, measured (2026-12-29, x86, `-DQ3_EXACTSUM`, a test-only build option in `pi/q3pi.c`).** 40 chat prompts x 64 tokens, full LM head, against the current build: 16 of 40 identical; the others diverge at tokens 0, 0, 1, 3, 7, 10, 17 ... 62 (1,246 of 1,934 tokens before the first difference). Against a `long double` sum of the same products (2 prompts, 16 M rows): **the exact sum's largest relative error is 5.96e-8 (half an ulp: correctly rounded); the current float chain's is 0.40**, on rows whose blocks cancel. The divergences come from the current reference's error, not from the new one. **KL against the exact fp32 model** (`q3lm --dump-logits`, `data/eval.ids`, 1,792 tokens, every 8th position; q3pi's new `--score IDS --dump-logits FILE STRIDE`, x86 builds):
+
+| Arithmetic | KL mean | KL p99 | KL max | top-1 |
+| --- | --- | --- | --- | --- |
+| current float chain | 8.04e-3 | 8.55e-2 | 0.180 | 92.4 % |
+| **exact sum** | **7.59e-3** | **5.75e-2** | **0.104** | **93.8 %** |
+
+The exact sum is closer to the real model, most of all in the tails. The two arithmetics' logits differ by 0.23 on average (up to 4.4): the per-block rounding chain costs real accuracy. (x86 runs here use `OMP_NUM_THREADS=6`: this machine is shared, load ~29, and 16 threads collapse to 1.8 s per token.)
+
+**Decision (2026-12-29): the user prefers "exact without error": E52 goes ahead on branch `e52-exact-sum`.**
+
+**E52 built (branch `e52-exact-sum`).**
+
+- **The reference** (`exact_row` in `pi/q3pi.c`, both builds): each term m_f x m_x x s is an exact integer of at most 41 bits times a power of two. The terms are added in an int64 when their exponents spread by at most 15, else in a 512-bit integer, then rounded once to fp32 (nearest even, with subnormals and overflow). Checked on 200,000 generated rows (subnormal scales, zero blocks, full-precision and subnormal xd, huge spreads) against exact rationals: **0 differ** (`experiments/e50/exact_row_test.c`, `exact_row_check.py`). `-DQ3_FLOATCHAIN` keeps the old float chain (CPU builds only).
+- **The QPU kernel**: per block, one `mul24` for m_f x m_x, two for x |s| (10-bit and 9-bit halves), the 41-bit product shifted by the exponent offset into a 64-bit two's-complement sum. **The QPU's add and subtract set the C flag** (carry / borrow, checked on 16 pairs), so a 64-bit add is 3 instructions. Once per row: one 64-bit → fp32 rounding. A running maximum of the offset flags a row that needs more than 15 (the ARM redoes it). The scale stream holds m_f << 21 | sign << 20 | offset << 12 per block, plus the row's exponent base. The x stream starts with the vector's base and holds m_x << 21 | offset per block. **345 → 264 instructions.**
+- **Results**: bit-identical to the exact reference on random and real Gemma matrices. 16384x640 7.5 → 6.9 ms. The kernel is no longer instruction-bound (its instructions alone would take about 2.3 ms); it runs at about 1.7 GB/s against 2.3 GB/s for pure streaming. More requests in flight (4 to 7) and the L2 alias for the x stream did not help. **q3pi: 4.44 tok/s exact (225 ms/token), tokens identical to the E52 CPU build** (5 prompts x 32), against 4.0 with the float chain.
+- Note: the x86 and ARM CPU builds do not give identical tokens (gcc contracts multiply-adds into FMA on x86, `-march=native`), with either arithmetic. The comparison that counts is the ARM CPU build against the GPU build.
+- **The CPU build's fast form** (each row's exponent base precomputed at load, the activation scales split once per call, one pass with two rows and PLD, the term added branch-free): **0.31 → 0.61 tok/s** (the float chain: 0.64), the same tokens as the two-pass form on x86 and ARM.
+- **Both modes, 5 prompts x 32:**
+
+| Build | exact | `--cull 0.6` |
+| --- | --- | --- |
+| CPU (E52) | 0.54 to 0.61 tok/s | 0.76 tok/s |
+| **GPU (E52)** | **4.41 tok/s**, the CPU build's tokens | **4.80 tok/s**, the CPU build's tokens |
 
 (Side finding: the x86 OpenMP build took 69 minutes, 570 CPU-minutes, for the 40 prompts that the single-threaded exact-sum build ran in 4: the per-row OpenMP loops thrash on these small matrices. Worth fixing for the x86 build.)
 

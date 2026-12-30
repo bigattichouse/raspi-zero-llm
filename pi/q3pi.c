@@ -43,7 +43,8 @@
 #define KMAX 9   /* most positions in one batched step (draft K + 1) */
 
 /* ---------- model ---------- */
-typedef struct { const uint8_t *p; int rows, cols; } qmat_t;   /* Q8_0: rows x cols/32 blocks of 34 bytes */
+typedef struct { const uint8_t *p; int rows, cols; const int8_t *br; } qmat_t;   /* Q8_0: rows x cols/32 blocks of 34 bytes;
+                                                                         * br: each row's exponent base (E52) */
 typedef struct {
     const float *ln_in, *ln_pa, *ln_pf, *ln_ff, *qn, *kn;
     qmat_t wq, wk, wv, wo, wg, wu, wd;
@@ -63,9 +64,10 @@ static const uint8_t *take(size_t n) {
     g_p = (const uint8_t *)a + n;
     return (const uint8_t *)a;
 }
-static qmat_t take_q(int rows, int cols) { qmat_t m = {take((size_t)rows * (cols / 32) * 34), rows, cols}; return m; }
+static qmat_t take_q(int rows, int cols) { qmat_t m = {take((size_t)rows * (cols / 32) * 34), rows, cols, NULL}; return m; }
 static const float *take_f(int n) { return (const float *)take((size_t)n * 4); }
 
+static const int8_t *row_bases(const uint8_t *p, int rows, int nb);   /* E52, below */
 static void load(const char *path) {
     int fd = open(path, O_RDONLY);
     if (fd < 0) { perror(path); exit(1); }
@@ -106,6 +108,15 @@ static void load(const char *path) {
         y->wg = take_q(FF, D); y->wu = take_q(FF, D); y->wd = take_q(D, FF);
     }
     if ((size_t)(g_p - base) > (size_t)st.st_size) { fprintf(stderr, "error: file is short\n"); exit(1); }
+#ifndef Q3_FLOATCHAIN
+    /* E52: each row's exponent base, for the exact row sum's fast form (about 1 byte per row) */
+    EMB.br = row_bases(EMB.p, EMB.rows, EMB.cols / 32);
+    LMH.br = UNTIED ? row_bases(LMH.p, LMH.rows, LMH.cols / 32) : EMB.br;
+    for (int l = 0; l < NL; l++) {
+        qmat_t *ms[7] = {&L[l].wq, &L[l].wk, &L[l].wv, &L[l].wo, &L[l].wg, &L[l].wu, &L[l].wd};
+        for (int i = 0; i < 7; i++) ms[i]->br = row_bases(ms[i]->p, ms[i]->rows, ms[i]->cols / 32);
+    }
+#endif
 }
 
 /* ---------- fp16 ---------- */
@@ -318,54 +329,240 @@ static inline void dot32x2_i8(const int8_t *a0, const int8_t *a1, const int8_t *
 #define MATVEC_TWO_ROWS 1
 #endif
 
-#ifdef Q3_EXACTSUM
-/* E52 test only (not a default): one row's sum, exact, rounded once. scale * xd is exact (both have
- * at most 11 significant bits), times the block integer (|s| < 2^19) an exact 41-bit product; the
- * products shifted to the smallest exponent fit an int64 when the spread is at most 16 (64 blocks).
- * (float) of the int64 rounds once; the power-of-two scale is exact. Otherwise: the float chain. */
-static float exact_row(const uint8_t *row, int nb, const int8_t *xq, const float *xd) {
-    uint32_t tb[64];
-    int32_t sv[64];
-    int emin = 1 << 30, ok = nb <= 64;
-    for (int b = 0; b < nb && ok; b++) {
-        uint16_t hs;
-        memcpy(&hs, row + b * 34, 2);
-        float t = h2f(hs) * xd[b];
-        tb[b] = f2u(t);
-        sv[b] = dot32_i8((const int8_t *)(row + b * 34 + 2), xq + b * 32);
-        if ((tb[b] & 0x7fffffffu) && sv[b]) {
-            int e = (tb[b] >> 23) & 255;
-            if (e == 0 || e == 255 || (tb[b] & 3)) ok = 0;
-            else if (e < emin) emin = e;
-        }
-    }
-    if (ok) {
-        int64_t acc = 0;
-        for (int b = 0; b < nb && ok; b++) {
-            if (!(tb[b] & 0x7fffffffu) || !sv[b]) continue;
-            int d = (int)((tb[b] >> 23) & 255) - emin;
-            if (d > 16) { ok = 0; break; }
-            int64_t p = (int64_t)(((tb[b] & 0x7fffffu) | 0x800000u) >> 2) * sv[b];
-            acc += (tb[b] >> 31 ? -p : p) * ((int64_t)1 << d);
-        }
-        if (ok) return emin == 1 << 30 ? 0.0f : ldexpf((float)acc, emin - 148);
-    }
-    float acc = 0;
-    for (int b = 0; b < nb; b++) {
-        uint16_t hs;
-        memcpy(&hs, row + b * 34, 2);
-        acc += h2f(hs) * xd[b] * (float)dot32_i8((const int8_t *)(row + b * 34 + 2), xq + b * 32);
-    }
-    return acc;
+/* ---------- E52: the exact row sum (the reference arithmetic, both builds) ----------
+ * y = sum over blocks b of scale_b * xd_b * s_b, computed exactly and rounded once to fp32 (round to
+ * nearest even, subnormals and overflow included). scale_b is fp16 (an 11-bit integer m_f times a
+ * power of two), xd_b is q3pi's activation scale (fp16 precision: 11 bits), s_b the block's int32
+ * dot product (|s| < 2^19). Each term is an integer of at most 41 bits times 2^e; the terms are added
+ * exactly: in an int64 when their exponents spread by at most 15 (the common case), else in a 512-bit
+ * integer. -DQ3_FLOATCHAIN restores the old per-block float chain. */
+
+/* mag >> sh, rounded to nearest, ties to even (sh may be <= 0: then exact, mag << -sh). */
+static inline uint64_t rne_shr(uint64_t mag, int sh) {
+    if (sh <= 0) return mag << -sh;
+    if (sh > 64) return 0;
+    if (sh == 64) return mag > 0x8000000000000000ull ? 1 : 0;   /* the half is 2^63; q = 0 is even */
+    uint64_t q = mag >> sh, rem = mag & ((1ull << sh) - 1), half = 1ull << (sh - 1);
+    return q + (rem > half || (rem == half && (q & 1)));
 }
+
+/* Round (-1)^neg * mag * 2^e2 (mag < 2^64) to the nearest fp32, ties to even, with subnormals and
+ * overflow to infinity: the one rounding of the exact row sum. */
+static float round_f32(int neg, uint64_t mag, int e2) {
+    uint32_t bits = 0;
+    if (mag) {
+        int top = 63 - __builtin_clzll(mag);
+        int E = top + e2 + 127;                     /* biased exponent, if the result is normal */
+        if (E >= 1) {
+            uint64_t m = rne_shr(mag, top - 23);    /* 24 bits (or 2^24 after a carry) */
+            if (m >> 24) { m >>= 1; E++; }
+            bits = E >= 255 ? 0x7f800000u : ((uint32_t)E << 23) | ((uint32_t)m & 0x7fffffu);
+        } else {
+            uint64_t m = rne_shr(mag, -(e2 + 149)); /* in units of 2^-149; 2^23 is the smallest normal */
+            bits = (uint32_t)m;
+        }
+    }
+    if (neg) bits |= 0x80000000u;
+    return u2f(bits);
+}
+
+/* scale (fp16) as m * 2^e, m an integer < 2^11 */
+static inline int f16_split(uint16_t h, int *e) {
+    int ex = (h >> 10) & 31, m = h & 1023;
+    if (ex == 0) { *e = 1 - 25; return m; }         /* subnormal (or zero) */
+    *e = ex - 25;
+    return m | 1024;
+}
+
+/* the general case: a 512-bit two's-complement integer, least significant bit 2^ebase */
+static float exact_row_big(const int64_t *q, const int *e, int n) {
+    uint32_t acc[16] = {0};
+    int ebase = 1 << 30;
+    for (int i = 0; i < n; i++) if (q[i] && e[i] < ebase) ebase = e[i];
+    if (ebase == 1 << 30) return 0.0f;
+    for (int i = 0; i < n; i++) {
+        if (!q[i]) continue;
+        int d = e[i] - ebase;                       /* 0 .. ~290 for fp16 x fp32 exponents: < 512 - 128 */
+        uint64_t mag = q[i] < 0 ? (uint64_t)(-q[i]) : (uint64_t)q[i];
+        uint32_t limb[4] = {(uint32_t)mag, (uint32_t)(mag >> 32), 0, 0};
+        int w = d / 32, b = d % 32;
+        uint32_t sh[4];
+        sh[0] = limb[0] << b;
+        sh[1] = (limb[1] << b) | (b ? limb[0] >> (32 - b) : 0);
+        sh[2] = b ? limb[1] >> (32 - b) : 0;
+        sh[3] = 0;
+        uint64_t c = 0;
+        if (q[i] > 0) {
+            for (int k = 0; k < 16 - w; k++) {
+                c += (uint64_t)acc[w + k] + (k < 4 ? sh[k] : 0);
+                acc[w + k] = (uint32_t)c; c >>= 32;
+            }
+        } else {
+            int64_t br = 0;
+            for (int k = 0; k < 16 - w; k++) {
+                int64_t t = (int64_t)acc[w + k] - (k < 4 ? sh[k] : 0) + br;
+                acc[w + k] = (uint32_t)t; br = t < 0 ? -1 : 0;
+            }
+        }
+    }
+    int neg = acc[15] >> 31;
+    if (neg) {                                      /* magnitude of a negative value */
+        uint64_t c = 1;
+        for (int k = 0; k < 16; k++) { c += (uint32_t)~acc[k]; acc[k] = (uint32_t)c; c >>= 32; }
+    }
+    int topw = 15;
+    while (topw >= 0 && !acc[topw]) topw--;
+    if (topw < 0) return 0.0f;
+    /* the top 64 bits, the rest as a sticky bit in bit 0 */
+    int tb = 31 - __builtin_clz(acc[topw]) + 32 * topw;     /* top bit index */
+    int lo = tb - 62;                                        /* keep bits lo .. tb (63 bits) */
+    uint64_t mag = 0;
+    int sticky = 0;
+    for (int bit = tb; bit >= (lo > 0 ? lo : 0); bit--) mag = (mag << 1) | ((acc[bit / 32] >> (bit % 32)) & 1);
+    for (int bit = (lo > 0 ? lo : 0) - 1; bit >= 0 && !sticky; bit--) sticky = (acc[bit / 32] >> (bit % 32)) & 1;
+    int e2 = ebase + (lo > 0 ? lo : 0);
+    if (sticky) { mag = (mag << 1) | 1; e2--; }             /* below every rounding position */
+    return round_f32(neg, mag, e2);
+}
+
+static float exact_row(const uint8_t *row, int nb, const int8_t *xq, const float *xd) {
+    int64_t q[256];
+    int e[256], emin = 1 << 30, emax = -(1 << 30), fast = nb <= 256;
+    for (int b = 0; b < nb && b < 256; b++) {
+        uint16_t hs;
+        memcpy(&hs, row + b * 34, 2);
+        int ef, mf = f16_split(hs, &ef);
+        int32_t s = dot32_i8((const int8_t *)(row + b * 34 + 2), xq + b * 32);
+        uint32_t d = f2u(xd[b]);
+        int ex = (d >> 23) & 255;
+        int64_t mx;
+        int ed;
+        if (ex == 0) { mx = d & 0x7fffff; ed = 1 - 150; }   /* subnormal xd (or zero) */
+        else { mx = (d & 0x7fffff) | 0x800000; ed = ex - 150; }
+        if (mx && !(mx & 0x1fff)) { mx >>= 13; ed += 13; }  /* fp16 precision: an 11-bit integer */
+        else if (mx) fast = 0;
+        int64_t v = (int64_t)mf * mx * s;                   /* exact: < 2^(11 + 24 + 19) */
+        if (hs & 0x8000) v = -v;
+        if (d >> 31) v = -v;
+        q[b] = v;
+        e[b] = ef + ed;
+        if (v) { if (e[b] < emin) emin = e[b]; if (e[b] > emax) emax = e[b]; }
+    }
+    if (emin == 1 << 30) return 0.0f;
+    if (fast && emax - emin <= 15) {                         /* |terms| < 2^41, x 2^15, x 64 < 2^63 */
+        int64_t acc = 0;
+        for (int b = 0; b < nb; b++) if (q[b]) acc += q[b] * ((int64_t)1 << (e[b] - emin));
+        return round_f32(acc < 0, acc < 0 ? (uint64_t)(-acc) : (uint64_t)acc, emin);
+    }
+    return exact_row_big(q, e, nb);
+}
+
+/* The fast form of exact_row (the same value): each row's exponent base precomputed (br, the smallest
+ * exponent of its scales), each input's xd split once (xprep), one pass per row: the terms shifted by
+ * at most 15 into an int64. A row that needs more, or an input outside the fp16-precision domain, goes
+ * to exact_row. */
+static const int8_t *row_bases(const uint8_t *p, int rows, int nb) {
+    int8_t *br = malloc((size_t)rows);
+    for (int r = 0; r < rows; r++) {
+        int m = 127;
+        for (int b = 0; b < nb; b++) {
+            uint16_t h;
+            memcpy(&h, p + ((size_t)r * nb + b) * 34, 2);
+            int ef, mf = f16_split(h, &ef);
+            if (mf && ef < m) m = ef;
+        }
+        br[r] = (int8_t)(m == 127 ? 0 : m);
+    }
+    return br;
+}
+
+typedef struct { int ok, bx; int32_t mx[256]; int16_t er[256]; } xprep_t;
+static void xprep(xprep_t *P, const float *xd, int nb) {
+    int ex[256], bx = 1 << 30;
+    P->ok = nb <= 256;
+    for (int b = 0; b < nb && P->ok; b++) {
+        uint32_t d = f2u(xd[b]);
+        int e = (d >> 23) & 255;
+        if (!d) { P->mx[b] = 0; ex[b] = 0; continue; }
+        if ((d >> 31) || e == 0 || e == 255 || (d & 0x1fffu)) { P->ok = 0; break; }
+        P->mx[b] = (int32_t)(((d & 0x7fffffu) | 0x800000u) >> 13);
+        ex[b] = e - 137;
+        if (ex[b] < bx) bx = ex[b];
+    }
+    if (!P->ok) return;
+    if (bx == 1 << 30) bx = 0;
+    P->bx = bx;
+    for (int b = 0; b < nb; b++) P->er[b] = (int16_t)(P->mx[b] ? ex[b] - bx : 0);
+}
+
+/* term of one block, added to acc; returns 0 if its shift would exceed 15 */
+static inline int e52_add(int64_t *acc, uint16_t h, int32_t s, int br, const xprep_t *P, int b) {
+    int e16 = (h >> 10) & 31, m = h & 1023;
+    int mf = e16 ? m | 1024 : m, ef = e16 ? e16 - 25 : -24;
+    int64_t t = (int64_t)(mf * P->mx[b]) * s;          /* < 2^41; 0 if any factor is 0 */
+    int64_t sg = -(int64_t)(h >> 15);                   /* 0 or -1 */
+    t = (t ^ sg) - sg;                                  /* the scale's sign */
+    int d = ef - br + P->er[b];                         /* >= 0 whenever t != 0 */
+    *acc += (int64_t)((uint64_t)t << (d & 15));
+    return !(t && d > 15);
+}
+
+#ifdef Q3_FLOATCHAIN
+#define Q3_ROWSUM_CHAIN 1
 #endif
 
 /* y[r] = sum over blocks of dw * dx * (int32 dot of 32 int8 pairs), rows [r0, r1). */
 static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t *xq, const float *xd) {
     int nb = W->cols / 32;
-#ifdef Q3_EXACTSUM
-    for (int r = r0; r < r1; r++) y[r - r0] = exact_row(W->p + (size_t)r * nb * 34, nb, xq, xd);
-    return;
+#ifndef Q3_ROWSUM_CHAIN
+    {
+        xprep_t P;
+        xprep(&P, xd, nb);
+        int r = r0;
+        if (!P.ok || !W->br) {
+            for (; r < r1; r++) y[r - r0] = exact_row(W->p + (size_t)r * nb * 34, nb, xq, xd);
+            return;
+        }
+#ifdef MATVEC_TWO_ROWS
+        for (; r + 1 < r1; r += 2) {   /* two rows per pass (E48), the activations unpacked once */
+            const uint8_t *row0 = W->p + (size_t)r * nb * 34, *row1 = row0 + (size_t)nb * 34;
+            int64_t a0 = 0, a1 = 0;
+            int ok0 = 1, ok1 = 1, br0 = W->br[r], br1 = W->br[r + 1];
+            for (int b = 0; b < nb; b++) {
+                const uint8_t *blk0 = row0 + b * 34, *blk1 = row1 + b * 34;
+                PREFETCH_W(blk0);
+                PREFETCH_W(blk1);
+                uint16_t h0, h1;
+                memcpy(&h0, blk0, 2);
+                memcpy(&h1, blk1, 2);
+                int32_t s0, s1;
+                dot32x2_i8((const int8_t *)(blk0 + 2), (const int8_t *)(blk1 + 2), xq + b * 32, &s0, &s1);
+                ok0 &= e52_add(&a0, h0, s0, br0, &P, b);
+                ok1 &= e52_add(&a1, h1, s1, br1, &P, b);
+            }
+            y[r - r0] = ok0 ? round_f32(a0 < 0, a0 < 0 ? (uint64_t)(-a0) : (uint64_t)a0, br0 + P.bx)
+                            : exact_row(row0, nb, xq, xd);
+            y[r + 1 - r0] = ok1 ? round_f32(a1 < 0, a1 < 0 ? (uint64_t)(-a1) : (uint64_t)a1, br1 + P.bx)
+                                : exact_row(row1, nb, xq, xd);
+        }
+#endif
+#pragma omp parallel for schedule(static) if (r1 - r >= 256)
+        for (int rr = r; rr < r1; rr++) {
+            const uint8_t *row = W->p + (size_t)rr * nb * 34;
+            int64_t a = 0;
+            int ok = 1, br = W->br[rr];
+            for (int b = 0; b < nb; b++) {
+                const uint8_t *blk = row + b * 34;
+                PREFETCH_W(blk);
+                uint16_t h;
+                memcpy(&h, blk, 2);
+                ok &= e52_add(&a, h, dot32_i8((const int8_t *)(blk + 2), xq + b * 32), br, &P, b);
+            }
+            y[rr - r0] = ok ? round_f32(a < 0, a < 0 ? (uint64_t)(-a) : (uint64_t)a, br + P.bx)
+                            : exact_row(row, nb, xq, xd);
+        }
+        return;
+    }
 #endif
 #ifdef MATVEC_TWO_ROWS
     /* ARMv6: two rows per pass (E48). Each row's sum is formed in the same order as
@@ -406,6 +603,9 @@ static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t 
     }
 }
 #ifdef Q3_QPU
+#ifdef Q3_ROWSUM_CHAIN
+#error "the QPU kernels implement the exact row sum (E52); -DQ3_FLOATCHAIN is for CPU builds only"
+#endif
 #include "q3qpu.h"
 #endif
 static void matvec(float *y, const qmat_t *W, const int8_t *xq, const float *xd) {
@@ -419,15 +619,13 @@ static void matvec(float *y, const qmat_t *W, const int8_t *xq, const float *xd)
  * activation vectors (xq[t] has W->cols values, xd[t] W->cols/32 scales). The
  * arithmetic for each (t, r) is the same as matvec_rows, so results are identical. */
 static void matmul_n(float *Y, const qmat_t *W, const int8_t *xq, const float *xd, int n) {
-#ifdef Q3_EXACTSUM
-    for (int t = 0; t < n; t++)
-        for (int r = 0; r < W->rows; r++)
-            Y[(size_t)t * W->rows + r] = exact_row(W->p + (size_t)r * (W->cols / 32) * 34, W->cols / 32,
-                                                   xq + (size_t)t * W->cols, xd + (size_t)t * (W->cols / 32));
-    return;
-#endif
 #ifdef Q3_QPU
-    if (n == 1 && qpu_matvec(Y, W, xq, xd, matvec_rows)) return;   /* bit-identical to the ARM (E50) */
+    if (n == 1 && qpu_matvec(Y, W, xq, xd, matvec_rows)) return;   /* bit-identical to the ARM (E50, E52) */
+#endif
+#ifndef Q3_ROWSUM_CHAIN
+    for (int t = 0; t < n; t++)   /* E52: each position through the exact row sum */
+        matvec_rows(Y + (size_t)t * W->rows, W, 0, W->rows, xq + (size_t)t * W->cols, xd + (size_t)t * (W->cols / 32));
+    return;
 #endif
     int nb = W->cols / 32, rows = W->rows, r0 = 0;
 #ifdef MATVEC_TWO_ROWS
@@ -859,7 +1057,8 @@ static int read_line(FILE *f, int *ids, int max) {
 
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: q3pi MODEL.q3pi [--prompts FILE] [--n N] [--cull F] [--ctx N] [--out FILE]\n"); return 2; }
-    const char *prompts = "data/prompts.ids", *outp = NULL, *draftp = NULL;
+    const char *prompts = "data/prompts.ids", *outp = NULL, *draftp = NULL, *scorep = NULL, *dumpp = NULL;
+    int dstride = 8;
     int ngen = 64, kdraft = 3;
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--prompts") && i + 1 < argc) prompts = argv[++i];
@@ -869,6 +1068,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) outp = argv[++i];
         else if (!strcmp(argv[i], "--draft") && i + 1 < argc) draftp = argv[++i];
         else if (!strcmp(argv[i], "--k") && i + 1 < argc) kdraft = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--score") && i + 1 < argc) scorep = argv[++i];
+        else if (!strcmp(argv[i], "--dump-logits") && i + 2 < argc) { dumpp = argv[++i]; dstride = atoi(argv[++i]); }
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
     }
     double t0 = now();
@@ -909,6 +1110,29 @@ int main(int argc, char **argv) {
     model_save(&mt);
     fprintf(stderr, "loaded %s: %s D=%d layers=%d V=%d in %.2f s%s\n", argv[1], GEMMA ? "gemma3" : NOQKN ? "llama" : "qwen3", D, NL, V,
             now() - t0, draftp ? " (with draft)" : "");
+    if (scorep) {   /* teacher-forced: the full head's logits (token order) every dstride-th position */
+        FILE *sf = fopen(scorep, "r"), *df = dumpp ? fopen(dumpp, "wb") : NULL;
+        if (!sf || (dumpp && !df)) { perror(sf ? dumpp : scorep); return 1; }
+        static int sids[1 << 16];
+        int ns = 0;
+        while (ns < (int)(sizeof sids / sizeof sids[0]) && fscanf(sf, "%d", &sids[ns]) == 1) ns++;
+        fclose(sf);
+        if (ns > CTX) { fprintf(stderr, "error: %d tokens, --ctx %d\n", ns, CTX); return 1; }
+        g_cull = 0;
+        model_use(&mt);
+        float *tok = malloc((size_t)V * 4);
+        double ts = now();
+        for (int p = 0; p < ns; p++) {
+            step(sids[p], p);
+            if (df && p % dstride == 0) {
+                for (int i = 0; i < V; i++) tok[TOK_OF[i]] = LOG[i];
+                fwrite(tok, 4, (size_t)V, df);
+            }
+        }
+        if (df) fclose(df);
+        fprintf(stderr, "scored %d tokens in %.1f s\n", ns, now() - ts);
+        return 0;
+    }
     FILE *pf = fopen(prompts, "r");
     if (!pf) { perror(prompts); return 1; }
     FILE *of = outp ? fopen(outp, "w") : stdout;

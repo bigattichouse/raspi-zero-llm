@@ -127,6 +127,10 @@ For this project: split every matrix's rows across **two Pi Zeros**, each stream
 - **SmoothQuant**: moves activation outliers into the weights by a mathematically equal rescaling. It could lower the KL of our int8 activations; a smaller lever, since activations are already a small part of the error budget.
 - **Weight layouts per instruction set** (QM_ARM for 128-bit SIMD, QM_x86 for 256-bit): low and high 4-bit halves interleaved so one AND and one shift unpack a whole register. On the QPU: `and 0x0f0f0f0f`, `shr 4`, then the 8a to 8d byte unpack the int8 kernel already uses.
 
+### Kulisch's exact dot product
+
+Ulrich Kulisch (Karlsruhe, from the 1970s; *Computer Arithmetic and Validity*, 2008) proposed computing dot products exactly: every product added without rounding into a fixed-point "long accumulator" wide enough for the whole exponent range, and one rounding at the end. Later work calls these superaccumulators. E52 uses this idea for q3pi's row sums. Because the Q8_0 scales and q3pi's activation scales have 11-bit significands and the block integers 19 bits, the products are 41-bit integers, and a row's exponents spread so little (at most 14 measured) that an int64 suffices almost always (a 512-bit accumulator covers the rest). The result is correctly rounded, closer to the fp32 model than the per-block float chain, and cheaper on the Pi Zero's GPU (264 instructions instead of 345).
+
 ### CMSIS-NN: int8 kernels for Cortex-M without a vector unit
 
 [CMSIS-NN](https://github.com/ARM-software/CMSIS-NN) by Arm (Apache-2.0) runs int8 networks on Cortex-M4/M7 cores, which have only the 32-bit "DSP" SIMD instructions of ARMv6/ARMv7E-M. Its inner loops read four int8 values as one word, widen them with `SXTB16` (bytes 0 and 2, then 1 and 3 with a rotate) and multiply-accumulate two int16 pairs at once with `SMLAD`.

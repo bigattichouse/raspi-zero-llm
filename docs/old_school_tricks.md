@@ -41,7 +41,7 @@ Last update: 2026-12-29 (E48 complete; E50f: q3pi on the Pi Zero's GPU, 2.74 tok
 
 | Trick | Origin | What it does here | Status | Measured effect |
 | --- | --- | --- | --- | --- |
-| General-purpose computing on the GPU | VideoCore IV QPUs (2012); py-videocore / Idein; GPU_FFT (Andrew Holme) | The Pi Zero's 12-core GPU, idle in a headless board, does the whole Q8_0 matrix-vector product (E50) | testing (branch `e50-qpu`, `-DQ3_QPU`) | **Gemma 3 270M at 4.00 tok/s exact (tokens identical) against 0.64 on the ARM11: 6.25x.** fp32 sgemm 8.0 GFLOPS against 0.0285 on the ARM (280x); streaming read 1.0–1.5 GB/s |
+| General-purpose computing on the GPU | VideoCore IV QPUs (2012); py-videocore / Idein; GPU_FFT (Andrew Holme) | The Pi Zero's 12-core GPU, idle in a headless board, does the whole Q8_0 matrix-vector product (E50) | testing (branch `e50-qpu`, `-DQ3_QPU`) | **Gemma 3 270M at 4.41 tok/s exact (E52, tokens identical to the CPU build) against 0.61 on the ARM11: 7.2x; 4.80 with `--cull 0.6`.** fp32 sgemm 8.0 GFLOPS against 0.0285 on the ARM (280x); streaming read 1.0–1.5 GB/s |
 
 ## Visibility and level of detail (from game engines)
 
@@ -70,4 +70,5 @@ Last update: 2026-12-29 (E48 complete; E50f: q3pi on the Pi Zero's GPU, 2.74 tok
 | Binary angles | Pip3D; 1980s games (BAMs) | Angles as integers that wrap for free; RoPE without range reduction (E47b) | planned | — |
 
 | Modular arithmetic to stretch a short multiplier | two's-complement wrap-around; residue tricks in 1960s–70s machines | The QPU's `mul24` uses only 24 bits, so a negative int8 x acts as x + 2^24. A block sum is under 2^23, so its low 24 bits, sign-extended, are exact; unsigned weights (w + 128) are corrected by 128 × sum(x) | on (in the E50c kernel) | Exact block integers on real Gemma matrices; no floats on the GPU |
+| Exact dot product (long accumulator) | Ulrich Kulisch (1970s–80s); superaccumulators | The row sum added exactly in a wide integer and rounded once (E52): int64 in the common case, 512 bits in general, on the ARM and (64-bit, carry flag) on the QPUs | on (branch `e52-exact-sum`, both builds) | More accurate than the per-block float chain (KL to fp32 7.6e-3 vs 8.0e-3; worst row 0.5 ulp vs 0.40 relative). GPU build 4.0 → 4.41 tok/s; CPU build 0.64 → 0.61 |
 | Software floating point | 1970s–80s micros without an FPU (Apple II and C64 BASIC, `libgcc` soft-float); IEEE 754 (1985) | The QPU's float unit rounds differently from the ARM, so IEEE fp32 multiply and add are built from integer operations (four 12-bit `mul24` partial products, `clz`, guard and sticky bits) | on (E50e kernel, branch `e50-qpu`) | Bit-identical matrix-vector products on real Gemma matrices; 2048x640 in 1.46 ms on the GPU against about 7 ms on the ARM |

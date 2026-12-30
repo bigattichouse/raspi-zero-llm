@@ -21,11 +21,13 @@ from videocore.driver import Driver
 
 from qpu_direct import V3D
 from qpu_gemv import interleave, reference as int_reference
-from qpu_softfloat import Ops, emit_fadd, emit_fmul, emit_fmul_short, fast_temps, load_consts
+from qpu_softfloat import Ops, emit_e52_block, emit_e52_round, emit_fadd, emit_fmul, emit_fmul_short, fast_temps, load_consts
 
 NQPU = 12
 SF = int(os.environ.get('E50_SF', 3))
-SHORT1 = os.environ.get('E51_SHORT1', '1') == '1'   # scale * xd exact in one mul24 (E51b)   # timing only: how many of the 3 float steps to emit
+SHORT1 = os.environ.get('E51_SHORT1', '1') == '1'   # scale * xd exact in one mul24 (E51b)
+E52 = os.environ.get('E52', '1') == '1'             # the exact row sum (E52): the reference arithmetic
+XALIAS = os.environ.get('E52_XALIAS', '0') == '1'  # read the x stream through the L2 (test)   # timing only: how many of the 3 float steps to emit
 INFLIGHT = int(os.environ.get("E50_INFLIGHT", 4))   # weight requests in flight per QPU
 
 
@@ -99,9 +101,13 @@ def fused(asm, argmax=False, glist=False):
     for _ in range(INFLIGHT):
         mov(tmu0_s, r0)
         iadd(r0, r0, rb1, set_flags=False)
+    if E52:
+        mov(ra29, uniform)              # the x stream's exponent base (E52)
     mov(ra9, ra6)                       # block counter
-    mov(rb27, 0)                        # the row sums, +0
-    mov(ra28, 0)                        # the rows' flags
+    mov(rb27, 0)                        # the row sums, +0 (E52: the low word of a 64-bit sum)
+    mov(ra28, 0)                        # the rows' flags (E52: the largest exponent offset)
+    if E52:
+        mov(ra27, 0)                    # E52: the high word
     L.block
     mov(tmu1_s, ra2)                    # this block's 16 scales
     iadd(ra2, ra2, rb1, set_flags=False)
@@ -122,25 +128,36 @@ def fused(asm, argmax=False, glist=False):
     shl(r2, r2, 8, set_flags=False)
     asr(r2, r2, 8, set_flags=False)
     isub(r2, r2, uniform, set_flags=False)   # the exact block integer
-    itof(rb26, r2, set_flags=False)          # exact: |integer| < 2^22
-    mov(rb25, uniform)                       # xd[b]
-    nop(sig='load tmu1')
-    mov(ra25, r4)                            # scale[r, b]
-    o.last_w = 'ra25'
-    o.begin(pool=[r for r in fm + fa if r.name not in ('r1', 'r2')])
-    if SF >= 1:
+    if E52:
+        mov(rb26, r2)                        # s, |s| < 2^19
+        mov(rb25, uniform)                   # X = m_x << 21 | exponent offset of xd
+        nop(sig='load tmu1')
+        mov(ra25, r4)                        # F = m_f << 21 | sign << 20 | exponent offset << 12
+        o.last_w = 'ra25'
+        o.begin(pool=[r for r in fm + fa if r.name not in ('r1', 'r2')])
+        emit_e52_block(o, ra25, rb25, rb26, rb27, ra27, ra28, fm)
+        o.end()
+    else:
+        itof(rb26, r2, set_flags=False)      # exact: |integer| < 2^22
+        mov(rb25, uniform)                   # xd[b]
+        nop(sig='load tmu1')
+        mov(ra25, r4)                        # scale[r, b]
+        o.last_w = 'ra25'
+        o.begin(pool=[r for r in fm + fa if r.name not in ('r1', 'r2')])
+    if not E52 and SF >= 1:
         if SHORT1:
             emit_fmul_short(o, ra25, rb25, ra26, rb28, fm)              # scale * xd: exact, no rounding
         else:
             emit_fmul(o, ra25, rb25, ra26, rb28, fm, check_inputs=False)  # scale * xd (inputs checked on the ARM)
-    if SF >= 2:
-        emit_fmul(o, ra26, rb26, ra27, ra29, fm, check_inputs=False)  # * the integer
-    if SF >= 3:
-        emit_fadd(o, rb27, ra27, rb27, rb29, fa, check_inputs=False)  # sum += product
-    o('bor', ra28, ra28, rb28)
-    o('bor', ra28, ra28, ra29)
-    o('bor', ra28, ra28, rb29)
-    o.end()
+    if not E52:
+        if SF >= 2:
+            emit_fmul(o, ra26, rb26, ra27, ra29, fm, check_inputs=False)  # * the integer
+        if SF >= 3:
+            emit_fadd(o, rb27, ra27, rb27, rb29, fa, check_inputs=False)  # sum += product
+        o('bor', ra28, ra28, rb28)
+        o('bor', ra28, ra28, ra29)
+        o('bor', ra28, ra28, rb29)
+        o.end()
     if o.last_w:
         nop()
     isub(ra9, ra9, 1)
@@ -150,6 +167,17 @@ def fused(asm, argmax=False, glist=False):
     nop()
     for _ in range(INFLIGHT):           # the extra weight requests past the group's end
         nop(sig='load tmu0')
+    if E52:                             # the row's exponent base: one more word of the scale stream
+        mov(tmu1_s, ra2)
+        iadd(ra2, ra2, rb1, set_flags=False)
+        nop(sig='load tmu1')
+        mov(rb25, r4)
+        o.last_w = 'rb25'
+        o.begin(pool=[r for r in fm + fa if r.name not in ('r1', 'r2')])
+        emit_e52_round(o, rb27, ra27, ra28, rb25, ra29, fm)   # -> rb27: fp32 bits, ra28: flags
+        o.end()
+        if o.last_w:
+            nop()
     if not glist:
         for _ in range(INFLIGHT):
             isub(r0, r0, rb1, set_flags=False)
@@ -237,12 +265,56 @@ def fused(asm, argmax=False, glist=False):
     exit()
 
 
+def f16_split(h):
+    """fp16 bits -> (sign, 11-bit integer m, exponent of its last bit): value = (-1)^s m 2^e."""
+    h = h.astype(np.int64)
+    e, m = (h >> 10) & 31, h & 1023
+    mf = np.where(e == 0, m, m | 1024)
+    ef = np.where(e == 0, 1 - 25, e - 25)
+    return (h >> 15) & 1, mf, ef
+
+
+def xd_split(xd):
+    """q3pi's xd (fp16 precision, >= 0) -> (11-bit integer, exponent of its last bit)."""
+    u = xd.astype(np.float32).view(np.uint32).astype(np.int64)
+    assert (u >> 31).sum() == 0 and (u & 0x1fff).sum() == 0, 'xd must be >= 0 and of fp16 precision'
+    e = (u >> 23) & 255
+    assert ((e == 0) & (u != 0)).sum() == 0
+    mx = np.where(u == 0, 0, ((u & 0x7fffff) | 0x800000) >> 13)
+    return mx, e - 137
+
+
 def x_stream(xq, xd):
     K = xq.shape[0]
     xb = xq.astype(np.int32).reshape(K // 32, 32)
     corr = 128 * xb.sum(axis=1, keepdims=True)
-    xdb = xd.astype(np.float32).view(np.int32).reshape(K // 32, 1)
-    return np.concatenate([xb, corr, xdb], axis=1).reshape(-1).view(np.uint32)
+    if not E52:
+        xdb = xd.astype(np.float32).view(np.int32).reshape(K // 32, 1)
+        return np.concatenate([xb, corr, xdb], axis=1).reshape(-1).view(np.uint32)
+    mx, ex = xd_split(xd)
+    nz = mx != 0
+    bx = int(ex[nz].min()) if nz.any() else 0
+    er = np.where(nz, ex - bx, 0)
+    assert er.max() <= 255
+    X = ((mx << 21) | er).astype(np.uint32).reshape(K // 32, 1)
+    body = np.concatenate([xb.view(np.uint32), corr.view(np.uint32), X], axis=1).reshape(-1)
+    return np.concatenate([np.array([bx], dtype=np.int32).view(np.uint32), body])
+
+
+def e52_scales(scales, groups, nb):
+    """(group, block + 1, lane) words: m_f << 21 | sign << 20 | exponent offset << 12, then the row's
+    exponent base."""
+    h = scales.astype(np.float16).view(np.uint16)                  # exact: the scales are fp16
+    sg, mf, ef = f16_split(h)
+    nz = mf != 0
+    big = np.int64(1) << 40
+    br = np.where(nz, ef, big).min(axis=1)
+    br = np.where(br == big, 0, br)
+    er = np.where(nz, ef - br[:, None], 0)
+    assert er.max() <= 255
+    F = (mf << 21) | (sg << 20) | (er << 12)
+    W = np.concatenate([F, br[:, None]], axis=1).astype(np.int64) & 0xffffffff
+    return W.astype(np.uint32).reshape(groups, 16, nb + 1).transpose(0, 2, 1)
 
 
 class QpuFused:
@@ -255,10 +327,14 @@ class QpuFused:
         w = interleave(wq)
         self.w = drv.alloc(w.size + 16 * INFLIGHT * 2, 'uint32')
         self.w[:w.size] = w.reshape(-1)
-        f = scales.astype(np.float32).reshape(self.groups, 16, nb).transpose(0, 2, 1)
-        self.f = drv.alloc(f.size, 'float32')
+        if E52:
+            f = e52_scales(scales, self.groups, nb)
+            self.f = drv.alloc(f.size, 'uint32')
+        else:
+            f = scales.astype(np.float32).reshape(self.groups, 16, nb).transpose(0, 2, 1)
+            self.f = drv.alloc(f.size, 'float32')
         self.f[:] = f.reshape(-1)
-        self.x = drv.alloc(nb * 34, 'uint32')
+        self.x = drv.alloc(nb * 34 + 1, 'uint32')
         self.out = drv.alloc((self.groups, 2, 16), 'uint32')
         self.code = drv.program(fused)
         self.nth = min(NQPU, self.groups)
@@ -266,11 +342,14 @@ class QpuFused:
         self.done = drv.alloc((self.nth, 16), 'uint32')
         self.done[:] = 0
         self.runs = 0
-        gb, fb = 16 * self.K, nb * 64
+        gb, fb = 16 * self.K, (nb + 1 if E52 else nb) * 64
+        xbus = self.x.address
+        if XALIAS:   # the uniforms through the GPU's L2 (cleared at every launch): bus alias 0x40000000
+            xbus = (xbus & 0x3fffffff) | 0x40000000
         for q in range(self.nth):
             n = len(range(q, self.groups, self.nth))
             self.unif[q] = [self.w.address + q * gb, n, (self.nth - 1) * gb,
-                            self.out.address + q * 128, self.nth * 128, self.x.address, nb,
+                            self.out.address + q * 128, self.nth * 128, xbus, nb,
                             self.f.address + q * fb, (self.nth - 1) * fb, self.done.addresses()[q, 0], 0]
         self.unif_addrs = [int(a) for a in self.unif.addresses()[:, 0]]   # once: addresses() is slow
 
@@ -293,8 +372,52 @@ class QpuFused:
         return y, flag, dt
 
 
+def round_f32_bits(neg, mag, e2):
+    """(-1)^neg * mag * 2^e2 to fp32 bits, nearest even (q3pi's round_f32)."""
+    if mag == 0:
+        return 0x80000000 if neg else 0
+    top = mag.bit_length() - 1
+    E = top + e2 + 127
+
+    def rne(v, sh):
+        if sh <= 0:
+            return v << -sh
+        q, r = v >> sh, v & ((1 << sh) - 1)
+        h = 1 << (sh - 1)
+        return q + (r > h or (r == h and q & 1))
+    if E >= 1:
+        m = rne(mag, top - 23)
+        if m >> 24:
+            m >>= 1
+            E += 1
+        b = 0x7f800000 if E >= 255 else (E << 23) | (m & 0x7fffff)
+    else:
+        b = rne(mag, -(e2 + 149))
+    return b | (0x80000000 if neg else 0)
+
+
+def reference_e52(wq, scales, xq, xd):
+    """The exact row sum rounded once (q3pi's exact_row), as fp32 bits."""
+    S = int_reference(wq, xq).astype(np.int64)
+    sg, mf, ef = f16_split(scales.astype(np.float16).view(np.uint16))
+    mx, ex = xd_split(xd)
+    q = np.where(sg == 1, -1, 1) * mf * mx[None, :] * S               # < 2^54: int64 is exact
+    e = ef + ex[None, :]
+    out = np.zeros(wq.shape[0], np.uint32)
+    for r in range(wq.shape[0]):
+        nzr = q[r] != 0
+        if not nzr.any():
+            continue
+        e0 = int(e[r][nzr].min())
+        tot = sum(int(qv) << int(ev - e0) for qv, ev in zip(q[r][nzr], e[r][nzr]))
+        out[r] = round_f32_bits(tot < 0, abs(tot), e0)
+    return out.view(np.float32)
+
+
 def reference(wq, scales, xq, xd):
-    """q3pi's order on IEEE fp32: acc += (scale * xd) * (float)s, block by block."""
+    """q3pi's arithmetic: E52 the exact row sum; else acc += (scale * xd) * (float)s, block by block."""
+    if E52:
+        return reference_e52(wq, scales, xq, xd)
     S = int_reference(wq, xq).astype(np.float32)
     acc = np.zeros(wq.shape[0], np.float32)
     for b in range(S.shape[1]):
