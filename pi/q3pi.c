@@ -318,9 +318,55 @@ static inline void dot32x2_i8(const int8_t *a0, const int8_t *a1, const int8_t *
 #define MATVEC_TWO_ROWS 1
 #endif
 
+#ifdef Q3_EXACTSUM
+/* E52 test only (not a default): one row's sum, exact, rounded once. scale * xd is exact (both have
+ * at most 11 significant bits), times the block integer (|s| < 2^19) an exact 41-bit product; the
+ * products shifted to the smallest exponent fit an int64 when the spread is at most 16 (64 blocks).
+ * (float) of the int64 rounds once; the power-of-two scale is exact. Otherwise: the float chain. */
+static float exact_row(const uint8_t *row, int nb, const int8_t *xq, const float *xd) {
+    uint32_t tb[64];
+    int32_t sv[64];
+    int emin = 1 << 30, ok = nb <= 64;
+    for (int b = 0; b < nb && ok; b++) {
+        uint16_t hs;
+        memcpy(&hs, row + b * 34, 2);
+        float t = h2f(hs) * xd[b];
+        tb[b] = f2u(t);
+        sv[b] = dot32_i8((const int8_t *)(row + b * 34 + 2), xq + b * 32);
+        if ((tb[b] & 0x7fffffffu) && sv[b]) {
+            int e = (tb[b] >> 23) & 255;
+            if (e == 0 || e == 255 || (tb[b] & 3)) ok = 0;
+            else if (e < emin) emin = e;
+        }
+    }
+    if (ok) {
+        int64_t acc = 0;
+        for (int b = 0; b < nb && ok; b++) {
+            if (!(tb[b] & 0x7fffffffu) || !sv[b]) continue;
+            int d = (int)((tb[b] >> 23) & 255) - emin;
+            if (d > 16) { ok = 0; break; }
+            int64_t p = (int64_t)(((tb[b] & 0x7fffffu) | 0x800000u) >> 2) * sv[b];
+            acc += (tb[b] >> 31 ? -p : p) * ((int64_t)1 << d);
+        }
+        if (ok) return emin == 1 << 30 ? 0.0f : ldexpf((float)acc, emin - 148);
+    }
+    float acc = 0;
+    for (int b = 0; b < nb; b++) {
+        uint16_t hs;
+        memcpy(&hs, row + b * 34, 2);
+        acc += h2f(hs) * xd[b] * (float)dot32_i8((const int8_t *)(row + b * 34 + 2), xq + b * 32);
+    }
+    return acc;
+}
+#endif
+
 /* y[r] = sum over blocks of dw * dx * (int32 dot of 32 int8 pairs), rows [r0, r1). */
 static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t *xq, const float *xd) {
     int nb = W->cols / 32;
+#ifdef Q3_EXACTSUM
+    for (int r = r0; r < r1; r++) y[r - r0] = exact_row(W->p + (size_t)r * nb * 34, nb, xq, xd);
+    return;
+#endif
 #ifdef MATVEC_TWO_ROWS
     /* ARMv6: two rows per pass (E48). Each row's sum is formed in the same order as
      * below, so the results are identical. */
@@ -373,6 +419,13 @@ static void matvec(float *y, const qmat_t *W, const int8_t *xq, const float *xd)
  * activation vectors (xq[t] has W->cols values, xd[t] W->cols/32 scales). The
  * arithmetic for each (t, r) is the same as matvec_rows, so results are identical. */
 static void matmul_n(float *Y, const qmat_t *W, const int8_t *xq, const float *xd, int n) {
+#ifdef Q3_EXACTSUM
+    for (int t = 0; t < n; t++)
+        for (int r = 0; r < W->rows; r++)
+            Y[(size_t)t * W->rows + r] = exact_row(W->p + (size_t)r * (W->cols / 32) * 34, W->cols / 32,
+                                                   xq + (size_t)t * W->cols, xd + (size_t)t * (W->cols / 32));
+    return;
+#endif
 #ifdef Q3_QPU
     if (n == 1 && qpu_matvec(Y, W, xq, xd, matvec_rows)) return;   /* bit-identical to the ARM (E50) */
 #endif
