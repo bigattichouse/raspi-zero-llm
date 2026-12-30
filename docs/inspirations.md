@@ -81,7 +81,7 @@ Last update: 2026-12-30.
 | Idea | Why it did not pay |
 | --- | --- |
 | VPM DMA for weights (E51a) | 0.67 GB/s, one shared engine; texture units reach 2.3 GB/s |
-| More texture requests in flight | no change at 6; 8 hangs the GPU |
+| More texture requests in flight | float-chain kernel: no change at 6, 8 hangs the GPU; E52 kernel: 7 is slower than 4 |
 | fp16 scales on the QPU (E50h) | exact, but 1.5 % slower (the loop neared the instruction cache limit) |
 | Rows shared with the ARM while the QPUs run (E51e) | the ARM's memory traffic slowed the QPUs more than its rows helped |
 | Narrower multiplies with known widths (E51c, E51h) | 0 to 3 instructions saved |
