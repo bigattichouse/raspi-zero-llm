@@ -1019,6 +1019,7 @@ static void step_multi(const int *toks, int n, int pos0, int *out) {
             for (int i = 0; i < D; i++) xt[i] += ot[i];
         }
     }
+    if (!out) return;   /* the caller does not need the next tokens: no LM head (E53) */
     for (int t = 0; t < n; t++) rmsnorm(Hb + (size_t)t * D, X + (size_t)t * D, LN_FINAL, D);
     if (n > 1 && g_cull <= 0) {
         /* batched LM head: one read of the head for all n positions */
@@ -1039,6 +1040,8 @@ static void step_multi(const int *toks, int n, int pos0, int *out) {
 }
 
 static int step(int tok, int pos) { int o; step_multi(&tok, 1, pos, &o); return o; }
+/* the KV cache for one more token, without the LM head (prompt tokens before the last; E53) */
+static void step_cache(int tok, int pos) { step_multi(&tok, 1, pos, NULL); }
 
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 
@@ -1144,8 +1147,9 @@ int main(int argc, char **argv) {
         double a = now();
         int nx = 0;
         model_use(&mt);
-        for (int i = 0; i < n; i++) nx = step(ids[i], i);   /* prompt, one token at a time */
-        if (draftp) { model_use(&md); for (int i = 0; i < n; i++) step(ids[i], i); }
+        for (int i = 0; i < n - 1; i++) step_cache(ids[i], i);   /* prompt: only the last token's head is used */
+        nx = step(ids[n - 1], n - 1);
+        if (draftp) { model_use(&md); for (int i = 0; i < n; i++) step_cache(ids[i], i); }
         double b = now();
         tp += b - a; npre += n;
         int pos = n, g = 0, done = 0;
@@ -1179,7 +1183,7 @@ int main(int argc, char **argv) {
                     if (d[k] == STOP0 || d[k] == STOP1 || g >= ngen) done = 1;
                 }
                 if (done) break;
-                if (acc == kdraft) { model_use(&md); step(d[kdraft - 1], pos + kdraft); }   /* the draft catches up */
+                if (acc == kdraft) { model_use(&md); step_cache(d[kdraft - 1], pos + kdraft); }   /* the draft catches up */
                 pos += acc + 1;
                 nx = pr[acc];
                 ndec += acc + 1;

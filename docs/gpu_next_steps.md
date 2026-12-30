@@ -139,6 +139,12 @@ The exact sum is closer to the real model, most of all in the tails. The two ari
 
 **The catch.** It is more accurate than the current float chain (one rounding of the exact sum instead of 3 per block), but it is a *different reference*. The tokens would differ from the current CPU build's after some point, so **both builds would switch** (on the ARM: `smull`/`umull` 64-bit products and a 3-word add; possibly faster than the VFP chain there too). The bar would be: tokens identical between the two new builds, and KL against the fp32 model at least as good as today's (to measure on x86).
 
+## E53 (branch `e53-multipos`, from main after the E52 merge)
+
+- **Prompt-lookup speculative decoding: does not pay here (tiny test, offline).** Greedy output is deterministic, so drafting can be simulated on outputs already made: propose the k tokens after the latest earlier match of the last n tokens, count how many the model produced. On the 5 prompts x 32: 1.11 to 1.26 tokens per verification step; on the 40 chat prompts x 64: 1.03 to 1.12. Verifying 2 to 4 positions costs more than that. It would pay only for repetitive output (editing, code). Not built.
+- **Where the decode kernel's time goes** (16384x640, timing variants with parts removed, `E53_DROP`): full kernel 6.9 to 7.4 ms; no scale loads 6.9 to 7.15; no activation uniforms 6.65 to 6.75; no E52 arithmetic 6.6 to 6.7; all three removed 5.7 ms, against about 4.6 ms for pure streaming (10.5 MB at 2.3 GB/s). The kernel is at about 80 % of the streaming ceiling; each part costs about 5 %, and the rest is the integer loop's own structure. No single big lever is left inside it.
+- **No LM head for prompt tokens before the last.** q3pi ran the full head (168 of 268 MB) for every prompt token and used only the last one's result. Now `step_multi` with no output skips the final norm and the head (also for the draft model's prompt and catch-up steps). **Tokens identical** (x86; GPU build exact and `--cull 0.6`; CPU build). **Prompt speed: GPU build 4.5 → 8.3 tok/s, CPU build 0.6 → 1.3 tok/s.** Decode unchanged (GPU 4.45 exact, 4.83 culled).
+
 ## Levers left (as of 2026-12-29, at 3.30 tok/s exact; see E51 above for what changed)
 
 Exact (tokens identical):

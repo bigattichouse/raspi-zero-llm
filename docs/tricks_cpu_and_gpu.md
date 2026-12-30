@@ -38,6 +38,8 @@ The same engine also runs Qwen3-0.6B, Qwen3-1.7B and MiniCPM5-2B. On the Pi Zero
 | **GPU build, exact sum (E52: the new reference, both builds)** | **4.41 tok/s** | **227** | **18x** | **identical to the E52 CPU build; closer to fp32 (KL 7.6e-3 vs 8.0e-3)** |
 | GPU build, exact sum, `--cull 0.6` | 4.80 tok/s | 208 | 19x | the same as the E52 CPU build's `--cull 0.6` |
 
+Prompt processing (E53, no LM head before the last prompt token, tokens identical): GPU build 4.5 → **8.3 tok/s**, CPU build 0.6 → **1.3 tok/s**.
+
 In the same session the CPU build measured 0.63 tok/s (1,587 ms), so the GPU build is **5.2x the best exact CPU build**. It is also faster than the CPU build with lossy culling at 30 %.
 
 ### How each build got there
