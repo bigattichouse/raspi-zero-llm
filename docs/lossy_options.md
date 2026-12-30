@@ -7,7 +7,18 @@ Plan as of 2026-12-30, branch `e55-lossy-options`. The exact build stays the def
 | Option | Switch | Speed (GPU build) | Quality |
 | --- | --- | --- | --- |
 | Vocabulary culling | `--cull 0.6` | 4.43 → 4.83 tok/s | no answer changed in 45 prompts (CPU build, E48); the same tokens as the CPU build's cull |
-| | `--cull 0.3` | faster (not measured on the GPU build) | 33 of 40 answers identical (E48) |
+| | `--cull 0.3` | faster (see below) | 33 of 40 answers identical (E48) |
+
+**L2 measured (2026-12-30):** answers identical to the exact head on the 40 chat prompts x 64 tokens (x86, the same arithmetic), and the GPU build's decode on the Pi (5 prompts x 32):
+
+| `--cull` | identical answers (of 40) | GPU decode | vs exact (4.43) |
+| --- | --- | --- | --- |
+| 0.6 (default when asked) | **40** | 4.87 tok/s | 1.10x |
+| 0.5 | 38 | 5.09 tok/s | 1.15x |
+| 0.4 | 36 | 5.41 tok/s | 1.22x |
+| 0.3 | 31 | 5.67 tok/s | 1.28x |
+
+`--cull 0.6` changed no answer here either (85 prompts without a change so far, with E48's 45). Below 0.6 every step costs answers.
 
 ## Measured, does not work
 
