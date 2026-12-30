@@ -50,10 +50,10 @@ typedef struct {
     qmat_t wq, wk, wv, wo, wg, wu, wd;
 } layer_t;
 
-static int GEMMA, NOQKN, UNTIED, D, NL, NH, NKV, HD, FF, V, WINDOW, STOP0, STOP1, QD, KVD, NCLU;
+static int GEMMA, NOQKN, UNTIED, MORSE, D, NL, NH, NKV, HD, FF, V, WINDOW, STOP0, STOP1, QD, KVD, NCLU;
 static float ROPE_L, ROPE_G, ASCALE;
 static const int32_t *TOK_OF, *POS_OF, *CSTART;
-static const float *CENT, *LN_FINAL;
+static const float *CENT, *LN_FINAL, *LN_UNIT;
 static qmat_t EMB, LMH;
 static layer_t *L;
 
@@ -79,7 +79,7 @@ static void load(const char *path) {
     if (memcmp(base, "Q3PI", 4)) { fprintf(stderr, "error: not a q3pi file\n"); exit(1); }
     int32_t h[12];
     memcpy(h, base + 4, sizeof h);
-    GEMMA = h[1] & 1; NOQKN = (h[1] >> 1) & 1; UNTIED = (h[1] >> 2) & 1;   /* header flags */
+    GEMMA = h[1] & 1; NOQKN = (h[1] >> 1) & 1; UNTIED = (h[1] >> 2) & 1; MORSE = (h[1] >> 3) & 1;   /* header flags */
     D = h[2]; NL = h[3]; NH = h[4]; NKV = h[5]; HD = h[6]; FF = h[7]; V = h[8];
     WINDOW = h[9]; STOP0 = h[10]; STOP1 = h[11];
     float fl[3];
@@ -98,6 +98,7 @@ static void load(const char *path) {
     EMB = take_q(V, D);
     LMH = UNTIED ? take_q(V, D) : EMB;   /* the converter writes a separate head only when it is not tied */
     LN_FINAL = take_f(D);
+    if (MORSE) LN_UNIT = take_f(D);   /* morsel: a second norm's weights, then the vector to unit length */
     L = calloc(NL, sizeof(layer_t));
     for (int l = 0; l < NL; l++) {
         layer_t *y = &L[l];
@@ -259,6 +260,16 @@ static void rmsnorm(float *o, const float *x, const float *w, int n) {
     }
 #endif
     for (int i = 0; i < n; i++) o[i] = (x[i] * r) * w[i];
+}
+
+/* morsel (G2): the head reads F.normalize(norm2(h)): times the second norm's weights (its 1/rms
+ * cancels in the unit vector), then to unit length (torch: x / max(|x|, 1e-12)). The head scale
+ * (x8) is folded into the head weights by the converter. */
+static void unit_head_input(float *x) {
+    float ss = 0.0f;
+    for (int i = 0; i < D; i++) { x[i] *= LN_UNIT[i]; ss += x[i] * x[i]; }
+    float r = 1.0f / fmaxf(sqrtf(ss), 1e-12f);
+    for (int i = 0; i < D; i++) x[i] *= r;
 }
 
 /* Block-32 int8 activation: q = round(x / d), d = amax / 127 at fp16 precision. */
@@ -424,16 +435,18 @@ static float exact_row_big(const int64_t *q, const int *e, int n) {
         sh[2] = b ? limb[1] >> (32 - b) : 0;
         sh[3] = 0;
         uint64_t c = 0;
-        if (q[i] > 0) {
+        if (q[i] > 0) {   /* E59: stop once the carry is gone past the term's own words (the same sum) */
             for (int k = 0; k < 16 - w; k++) {
                 c += (uint64_t)acc[w + k] + (k < 4 ? sh[k] : 0);
                 acc[w + k] = (uint32_t)c; c >>= 32;
+                if (k >= 2 && !c) break;
             }
         } else {
             int64_t br = 0;
             for (int k = 0; k < 16 - w; k++) {
                 int64_t t = (int64_t)acc[w + k] - (k < 4 ? sh[k] : 0) + br;
                 acc[w + k] = (uint32_t)t; br = t < 0 ? -1 : 0;
+                if (k >= 2 && !br) break;
             }
         }
     }
@@ -448,10 +461,13 @@ static float exact_row_big(const int64_t *q, const int *e, int n) {
     /* the top 64 bits, the rest as a sticky bit in bit 0 */
     int tb = 31 - __builtin_clz(acc[topw]) + 32 * topw;     /* top bit index */
     int lo = tb - 62;                                        /* keep bits lo .. tb (63 bits) */
-    uint64_t mag = 0;
-    int sticky = 0;
-    for (int bit = tb; bit >= (lo > 0 ? lo : 0); bit--) mag = (mag << 1) | ((acc[bit / 32] >> (bit % 32)) & 1);
-    for (int bit = (lo > 0 ? lo : 0) - 1; bit >= 0 && !sticky; bit--) sticky = (acc[bit / 32] >> (bit % 32)) & 1;
+    /* bits lo .. tb with word operations (E59; the same bits as one at a time) */
+    int l0 = lo > 0 ? lo : 0, wl = l0 / 32, bl = l0 % 32;
+    uint64_t w0 = acc[wl], w1 = wl + 1 < 16 ? acc[wl + 1] : 0, w2 = wl + 2 < 16 ? acc[wl + 2] : 0;
+    uint64_t mag = (w0 >> bl) | (w1 << (32 - bl)) | (bl ? w2 << (64 - bl) : 0);
+    if (tb - l0 < 63) mag &= (2ull << (tb - l0)) - 1;
+    int sticky = bl ? (acc[wl] & ((1u << bl) - 1)) != 0 : 0;
+    for (int k = 0; k < wl && !sticky; k++) sticky = acc[k] != 0;
     int e2 = ebase + (lo > 0 ? lo : 0);
     if (sticky) { mag = (mag << 1) | 1; e2--; }             /* below every rounding position */
     return round_f32(neg, mag, e2);
@@ -508,7 +524,7 @@ static const int8_t *row_bases(const uint8_t *p, int rows, int nb) {
     return br;
 }
 
-typedef struct { int ok, bx; int32_t mx[256]; int16_t er[256]; } xprep_t;
+typedef struct { int ok, bx, ermax; int32_t mx[256]; int16_t er[256]; } xprep_t;
 static void xprep(xprep_t *P, const float *xd, int nb) {
     int ex[256], bx = 1 << 30;
     P->ok = nb <= 256;
@@ -524,7 +540,46 @@ static void xprep(xprep_t *P, const float *xd, int nb) {
     if (!P->ok) return;
     if (bx == 1 << 30) bx = 0;
     P->bx = bx;
-    for (int b = 0; b < nb; b++) P->er[b] = (int16_t)(P->mx[b] ? ex[b] - bx : 0);
+    P->ermax = 0;
+    for (int b = 0; b < nb; b++) {
+        P->er[b] = (int16_t)(P->mx[b] ? ex[b] - bx : 0);
+        if (P->er[b] > P->ermax) P->ermax = P->er[b];
+    }
+}
+
+/* E59: the same terms in a 128-bit two's-complement accumulator (hi:lo), for inputs whose scales
+ * spread too far for the int64 form (morsel G2's down_proj input: up to 23 octaves). Shifts up to 62:
+ * |t| < 2^41, so each shifted term is < 2^103 and 64 of them < 2^109. Returns 0 if a shift is larger
+ * (the caller then uses exact_row). The sum is exact; round_f128 rounds it once, as round_f32. */
+static inline int e52_add_wide(uint64_t *lo, int64_t *hi, uint16_t h, int32_t s, int br, const xprep_t *P, int b) {
+    int e16 = (h >> 10) & 31, m = h & 1023;
+    int mf = e16 ? m | 1024 : m, ef = e16 ? e16 - 25 : -24;
+    int64_t t = (int64_t)(mf * P->mx[b]) * s;
+    if (h >> 15) t = -t;
+    if (!t) return 1;
+    int d = ef - br + P->er[b];
+    if (d < 0 || d > 62) return 0;
+    uint64_t tl = (uint64_t)t << d;                     /* the low word of t * 2^d */
+    int64_t th = d ? t >> (64 - d) : (t < 0 ? -1 : 0);  /* the high word (arithmetic shift) */
+    uint64_t nl = *lo + tl;
+    *hi += th + (nl < tl);
+    *lo = nl;
+    return 1;
+}
+static float round_f128(uint64_t lo, int64_t hi, int e2) {
+    int neg = hi < 0;
+    if (neg) { lo = ~lo + 1; hi = (int64_t)(~(uint64_t)hi + (lo == 0)); }   /* the magnitude */
+    uint64_t uh = (uint64_t)hi;
+    if (!uh) return round_f32(neg, lo, e2);
+    int top = 63 - __builtin_clzll(uh), sh = top + 2;   /* keep the top 63 of 65 + top bits (2 <= sh <= 65) */
+    uint64_t mag;
+    int sticky;
+    if (sh < 64) { mag = (uh << (64 - sh)) | (lo >> sh); sticky = (lo & ((1ull << sh) - 1)) != 0; }
+    else if (sh == 64) { mag = uh; sticky = lo != 0; }
+    else { mag = uh >> 1; sticky = lo != 0 || (uh & 1); }
+    e2 += sh;
+    if (sticky) { mag = (mag << 1) | 1; e2--; }           /* below every rounding position */
+    return round_f32(neg, mag, e2);
 }
 
 /* term of one block, added to acc; returns 0 if its shift would exceed 15 */
@@ -553,6 +608,24 @@ static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t 
         int r = r0;
         if (!P.ok || !W->br) {
             for (; r < r1; r++) y[r - r0] = exact_row(W->p + (size_t)r * nb * 34, nb, xq, xd);
+            return;
+        }
+        if (P.ermax > 10) {   /* E59: a wide input: every row in 128 bits, the dots computed once */
+#pragma omp parallel for schedule(static) if (r1 - r >= 256)
+            for (int rr = r; rr < r1; rr++) {
+                const uint8_t *row = W->p + (size_t)rr * nb * 34;
+                uint64_t lo = 0;
+                int64_t hi = 0;
+                int ok = 1, br = W->br[rr];
+                for (int b = 0; b < nb; b++) {
+                    const uint8_t *blk = row + b * 34;
+                    PREFETCH_W(blk);
+                    uint16_t h;
+                    memcpy(&h, blk, 2);
+                    ok &= e52_add_wide(&lo, &hi, h, dot32_i8((const int8_t *)(blk + 2), xq + b * 32), br, &P, b);
+                }
+                y[rr - r0] = ok ? round_f128(lo, hi, br + P.bx) : exact_row(row, nb, xq, xd);
+            }
             return;
         }
 #ifdef MATVEC_TWO_ROWS
@@ -789,10 +862,10 @@ static void state_alloc(void) {
 }
 
 /* ---------- two models in one process: the globals are swapped ---------- */
-#define MODEL_FIELDS(F) F(int, GEMMA) F(int, NOQKN) F(int, UNTIED) F(int, D) F(int, NL) F(int, NH) F(int, NKV) F(int, HD) F(int, FF) F(int, V) \
+#define MODEL_FIELDS(F) F(int, GEMMA) F(int, NOQKN) F(int, UNTIED) F(int, MORSE) F(int, D) F(int, NL) F(int, NH) F(int, NKV) F(int, HD) F(int, FF) F(int, V) \
     F(int, WINDOW) F(int, STOP0) F(int, STOP1) F(int, QD) F(int, KVD) F(int, NCLU) F(float, ROPE_L) F(float, ROPE_G) \
     F(float, ASCALE) F(const int32_t *, TOK_OF) F(const int32_t *, POS_OF) F(const int32_t *, CSTART) \
-    F(const float *, CENT) F(const float *, LN_FINAL) F(qmat_t, EMB) F(qmat_t, LMH) F(layer_t *, L) \
+    F(const float *, CENT) F(const float *, LN_FINAL) F(const float *, LN_UNIT) F(qmat_t, EMB) F(qmat_t, LMH) F(layer_t *, L) \
     F(float *, X) F(float *, Hb) F(float *, Q) F(float *, K) F(float *, Vv) F(float *, ATT) F(float *, O) \
     F(float *, G) F(float *, U) F(float *, SC) F(float *, Kc) F(float *, Vc) F(float *, LOG) F(float *, CS) \
     F(int8_t *, XQ) F(float *, XD)
@@ -1002,7 +1075,7 @@ static int lm_argmax(const float *hn, const int8_t *xq, const float *xd) {
 /* n tokens at positions pos0 .. pos0+n-1 (n <= KMAX), causal. out[t] = the greedy
  * token after position pos0+t. Each weight row is read once for all n positions. */
 static void step_multi(const int *toks, int n, int pos0, int *out) {
-    float sc_emb = GEMMA ? sqrtf((float)D) : 1.0f;
+    float sc_emb = GEMMA && !MORSE ? sqrtf((float)D) : 1.0f;   /* morsel feeds inputs_embeds: no scale */
     for (int t = 0; t < n; t++) {
         const uint8_t *row = EMB.p + (size_t)POS_OF[toks[t]] * (D / 32) * 34;
         for (int b = 0; b < D / 32; b++) {
@@ -1097,6 +1170,7 @@ static void step_multi(const int *toks, int n, int pos0, int *out) {
     }
     if (!out) return;   /* the caller does not need the next tokens: no LM head (E53) */
     for (int t = 0; t < n; t++) rmsnorm(Hb + (size_t)t * D, X + (size_t)t * D, LN_FINAL, D);
+    if (MORSE) for (int t = 0; t < n; t++) unit_head_input(Hb + (size_t)t * D);
     if (n > 1 && g_cull <= 0) {
         /* batched LM head: one read of the head for all n positions */
         QA(Hb, D);

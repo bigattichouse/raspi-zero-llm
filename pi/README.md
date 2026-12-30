@@ -20,6 +20,23 @@ gcc -O3 -mcpu=native -fopenmp -o q3pi q3pi.c -lm
 
 Decode the output ids with `tools/decode.py` on a machine with the tokenizer.
 
+## Fit a model on the Pi Zero (`tools/fit_pi.py`)
+
+```sh
+.venv/bin/python tools/fit_pi.py plan    ../model/NAME                       # supported? fits? rough speed
+.venv/bin/python tools/fit_pi.py convert ../model/NAME pi/name-q8.q3pi --clusters 1024   # clusters: for --cull
+.venv/bin/python tools/fit_pi.py check   ../model/NAME pi/name-q8.q3pi data/eval.ids     # KL, top-1 vs HF fp32
+.venv/bin/python tools/fit_pi.py deploy  pi/name-q8.q3pi data/prompts.ids --gpu         # copy, build, run, compare
+```
+
+- `plan` checks the architecture (Gemma 3, Qwen3, llama-shaped; no mixture of experts, no linear or hybrid
+  attention), estimates the file size (within 0.1 % on Gemma 3 270M and Qwen3-0.6B) and the KV cache,
+  and compares them with the target: GPU mode puts the weights in the 320 MB CMA pool and the KV cache in
+  the ARM's memory. The speed estimate is a line through two measured models (stock Gemma, morsel G2).
+- `check` and `deploy` build the x86 engine with `-ffp-contract=off`: then the x86 build computes what the
+  Pi computes, and `deploy` can require identical tokens.
+- A morsel (Morse) model: `tools/export_morsel.py` first (E59).
+
 ## Raspberry Pi Zero (v1.1) SD card
 
 The test board is a Zero W (revision 9000c1), but it runs as a USB Ethernet gadget, with no Wi-Fi setup needed: one cable from its inner USB port (data) to the host. The image is Raspberry Pi OS Lite 32-bit (Trixie, 2026-12-25, armhf). On its boot partition:
