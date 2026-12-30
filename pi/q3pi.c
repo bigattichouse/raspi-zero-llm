@@ -207,7 +207,11 @@ static inline float act_tab(float x) {
     return ACT_T[k] + (u - (float)k) * ACT_S[k];
 }
 static void sincos_poly(float x, float *s, float *c) {
-    float q = nearbyintf(x * 0.636619772367581343f);
+    float y = x * 0.636619772367581343f;
+    /* nearbyintf without the library call (E54): for |y| < 2^22, adding and taking away 1.5 * 2^23
+     * rounds to the nearest integer, ties to even (a -0 for +0 changes nothing below) */
+    volatile float big = 12582912.0f;
+    float q = fabsf(y) < 4194304.0f ? (y + big) - big : nearbyintf(y);
     float r = x - q * 1.5703125f;
     r -= q * 4.837512969970703125e-4f;
     r -= q * 7.54978995489188216e-8f;
@@ -226,6 +230,34 @@ static void rmsnorm(float *o, const float *x, const float *w, int n) {
     float ss = 0;
     for (int i = 0; i < n; i++) ss += x[i] * x[i];
     float r = rsqrt_tab(ss / n + 1e-6f);
+#if defined(__ARM_FEATURE_SIMD32) && !defined(__ARM_NEON) && defined(__ARM_FP) && !defined(__aarch64__)
+    if (n % 8 == 0 && n > 0) {   /* (x * r) * w, 8 elements per vmul (FPSCR.LEN = 8): the same roundings (E54) */
+        uint32_t old, tmp;
+        int k = n;
+        const float *xp = x, *wp = w;
+        float *op = o;
+        __asm__ volatile(
+            "vmov s0, %[r]\n\t"
+            "vmrs %[old], fpscr\n\t"
+            "bic %[tmp], %[old], #0x370000\n\t"
+            "orr %[tmp], %[tmp], #0x70000\n\t"
+            "vmsr fpscr, %[tmp]\n"
+            "1:\n\t"
+            "vldmia %[x]!, {s8-s15}\n\t"
+            "vldmia %[w]!, {s16-s23}\n\t"
+            "vmul.f32 s8, s8, s0\n\t"
+            "vmul.f32 s8, s8, s16\n\t"
+            "subs %[k], %[k], #8\n\t"
+            "vstmia %[o]!, {s8-s15}\n\t"
+            "bne 1b\n\t"
+            "vmsr fpscr, %[old]\n\t"
+            : [x] "+r"(xp), [w] "+r"(wp), [o] "+r"(op), [k] "+r"(k), [old] "=&r"(old), [tmp] "=&r"(tmp)
+            : [r] "r"(r)
+            : "cc", "memory", "s0", "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15",
+              "s16", "s17", "s18", "s19", "s20", "s21", "s22", "s23");
+        return;
+    }
+#endif
     for (int i = 0; i < n; i++) o[i] = (x[i] * r) * w[i];
 }
 
