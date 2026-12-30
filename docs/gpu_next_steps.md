@@ -145,6 +145,12 @@ The exact sum is closer to the real model, most of all in the tails. The two ari
 - **Where the decode kernel's time goes** (16384x640, timing variants with parts removed, `E53_DROP`): full kernel 6.9 to 7.4 ms; no scale loads 6.9 to 7.15; no activation uniforms 6.65 to 6.75; no E52 arithmetic 6.6 to 6.7; all three removed 5.7 ms, against about 4.6 ms for pure streaming (10.5 MB at 2.3 GB/s). The kernel is at about 80 % of the streaming ceiling; each part costs about 5 %, and the rest is the integer loop's own structure. No single big lever is left inside it.
 - **No LM head for prompt tokens before the last.** q3pi ran the full head (168 of 268 MB) for every prompt token and used only the last one's result. Now `step_multi` with no output skips the final norm and the head (also for the draft model's prompt and catch-up steps). **Tokens identical** (x86; GPU build exact and `--cull 0.6`; CPU build). **Prompt speed: GPU build 4.5 → 8.3 tok/s, CPU build 0.6 → 1.3 tok/s.** Decode unchanged (GPU 4.45 exact, 4.83 culled).
 
+## E54 (branch `e54-exact-routes`): the remaining exact routes
+
+- **RoPE rounding without `nearbyintf`, `rmsnorm`'s output in VFP short vectors** (both builds; the same values): GPU decode 4.45 → 4.49 tok/s, CPU prompt 1.3 → 1.5 tok/s, tokens identical.
+- **Two prompt tokens per QPU pass** (`fused(npos=2)`, 418 instructions). Each texture load serves both vectors (8 multiply-adds per word, alternating into two sums), the exact sum runs twice per block into two 64-bit accumulators, and each group writes 3 rows. Bit-identical for both positions on random and real matrices. One pass costs about 0.55x two single passes (2048x640: 1.16 against 2.17 ms). In q3pi the prompt is cached two tokens at a time (`step_multi(n = 2)`, the same arithmetic per position), the last token alone with the head. Layer matrices get the 2-position areas; the head does not (294 MB in CMA). **Prompt 8.5 → 11.1 tok/s, tokens identical.** Inspiration: batched prefill (GEMM instead of GEMV; llama.cpp's prompt batches).
+- The inspirations, with sources, are gathered in [`inspirations.md`](inspirations.md).
+
 ## Levers left (as of 2026-12-29, at 3.30 tok/s exact; see E51 above for what changed)
 
 Exact (tokens identical):
