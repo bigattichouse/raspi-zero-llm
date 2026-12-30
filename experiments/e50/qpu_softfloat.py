@@ -556,6 +556,114 @@ def emit_fmul_short(o, A, B, OUT, FLAG, t):
     o.mov(FLAG, RF)
 
 
+def emit_e52_block(o, F, X, S, accL, accH, dmax, t):
+    """E52: add one block's exact term to a 64-bit two's-complement row sum.
+    F = m_f << 21 | sign_f << 20 | ef << 12 (the scale's 11-bit integer and exponent offset),
+    X = m_x << 21 | ex (xd's 11-bit integer and exponent offset; xd >= 0), S = the block integer
+    (|S| < 2^19). term = (-1)^(sign) * m_f * m_x * |S| * 2^(ef + ex): an integer of at most 41 bits
+    shifted by d = ef + ex <= 15 (a larger d is caught by dmax at the row's end). The QPU's add and
+    subtract set C (carry / borrow), so 64-bit arithmetic is a few instructions."""
+    mf, mx, P, ef, d, sf_, sx, sa, sn, sl, sh, A, B, lo, hi, x, y = t[:17]
+    o('shr', mf, F, 21)
+    o('shr', mx, X, 21)
+    o('imul24', P, mf, mx)                 # < 2^22, exact
+    o('shr', ef, F, 12)
+    o('band', ef, ef, 255)
+    o('band', d, X, 255)
+    o('iadd', d, d, ef)                    # the term's exponent offset
+    o('imax', dmax, dmax, d)
+    o('shr', sf_, F, 20)
+    o('band', sf_, sf_, 1)                 # the scale's sign
+    o('asr', sx, S, 31)
+    o('bxor', sa, S, sx)
+    o('isub', sa, sa, sx)                  # |S|
+    o('band', sn, sx, 1)
+    o('bxor', sn, sn, sf_)                 # 1: a negative term
+    o('shl', sl, sa, 22)
+    o('shr', sl, sl, 22)                   # |S| & 1023
+    o('shr', sh, sa, 10)
+    o('imul24', A, P, sh)                  # < 2^31
+    o('imul24', B, P, sl)                  # < 2^32
+    o('shl', x, A, 10)
+    o('iadd', lo, B, x, sf=True)           # Q = A * 2^10 + B: the low word, C = carry
+    o('shr', hi, A, 22)
+    o('iadd', hi, hi, 1, cond='cs')
+    o('shl', x, hi, d)                     # Q << d (d <= 15): (hi, lo) shifted left
+    o('shr', y, lo, 1)
+    o('isub', sh, 31, d)
+    o('shr', y, y, sh)                     # (lo >> 1) >> (31 - d): the bits that move into hi
+    o('bor', hi, x, y)
+    o('shl', lo, lo, d)
+    o('isub', x, 0, lo, sf=True)           # the negated term: 0 - (hi, lo)
+    o('isub', y, 0, hi)
+    o('isub', y, y, 1, cond='cs')
+    o.test(sn, 0)
+    o.mov(lo, x, cond='zc')
+    o.mov(hi, y, cond='zc')
+    o('iadd', accL, accL, lo, sf=True)     # the row sum += term (64 bits)
+    o('iadd', accH, accH, hi)
+    o('iadd', accH, accH, 1, cond='cs')
+
+
+def emit_e52_round(o, accL, accH, dmax, BR, BX, t):
+    """E52: the row's 64-bit exact sum times 2^(BR + BX), rounded once to fp32 (nearest, ties to
+    even) into accL; dmax becomes the row's flag word (bits above 7: redo the row on the ARM): a
+    term shifted by more than 15, or a result that is not a normal number (or zero)."""
+    neg, nl, nh, lz, lzl, W, W1, R1, x, u, rest, m, rb, E, RF, base, y = t[:17]
+    o('shr', neg, accH, 31)
+    o('isub', nl, 0, accL, sf=True)        # |sum|
+    o('isub', nh, 0, accH)
+    o('isub', nh, nh, 1, cond='cs')
+    o.test(neg, 0)
+    o.mov(accL, nl, cond='zc')
+    o.mov(accH, nh, cond='zc')
+    o('clz', lz, accH)
+    o('clz', lzl, accL)
+    o('iadd', lzl, lzl, 32)
+    o.test(accH, 0)
+    o.mov(lz, lzl, cond='zs')              # leading zeros of the 64-bit magnitude (64: zero)
+    o('shl', W1, accH, lz)
+    o('shr', x, accL, 1)
+    o('isub', u, 31, lz)
+    o('shr', x, x, u)
+    o('bor', W1, W1, x)
+    o('shl', R1, accL, lz)                 # (for lz >= 32 this is accL << (lz - 32): shifts use 5 bits)
+    o.mov(W, R1)
+    o.mov(rest, 0)
+    o.test(lz, 32)
+    o.mov(W, W1, cond='ns')                # the top 32 bits of the normalized magnitude
+    o.mov(rest, R1, cond='ns')             # and the bits below them
+    o('shr', m, W, 8)                      # 24-bit mantissa
+    o('shr', rb, W, 7)
+    o('band', rb, rb, 1)                   # round bit
+    o('band', x, W, 0x7f)
+    o('bor', x, x, rest)                   # sticky (nonzero)
+    o.mov(y, 0)
+    o.test(x, 0)
+    o.mov(y, 1, cond='zc')
+    o('band', x, m, 1)
+    o('bor', x, x, y)
+    o('band', x, x, rb)
+    o('iadd', m, m, x)                     # round to nearest, ties to even
+    o('shr', x, m, 24)
+    o('shr', m, m, x)
+    o('iadd', base, BR, BX)
+    o('isub', E, base, lz)
+    o('iadd', E, E, 190)                   # 63 + 127: the top bit is 2^(63 - lz + base)
+    o('iadd', E, E, x)
+    flag_range(o, E, RF, y)
+    o('shl', accL, E, 23)
+    o('band', m, m, MANT)
+    o('bor', accL, accL, m)
+    o('shl', x, neg, 31)
+    o('bor', accL, accL, x)
+    o.test(lz, 64)                         # an exact zero: +0, no flag from the exponent
+    o.mov(accL, 0, cond='zs')
+    o.mov(RF, 0, cond='zs')
+    o('shl', dmax, dmax, 4)                # an offset >= 16 sets bits above 7
+    o('bor', dmax, dmax, RF)
+
+
 def temps():
     """Scratch registers for the two sequences: alternate files so pairs rarely clash."""
     return [ra10, rb10, ra11, rb11, ra12, rb12, ra13, rb13, ra14, rb14, ra15, rb15,

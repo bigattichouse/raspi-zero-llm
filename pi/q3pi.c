@@ -496,6 +496,9 @@ static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t 
     }
 }
 #ifdef Q3_QPU
+#ifdef Q3_ROWSUM_CHAIN
+#error "the QPU kernels implement the exact row sum (E52); -DQ3_FLOATCHAIN is for CPU builds only"
+#endif
 #include "q3qpu.h"
 #endif
 static void matvec(float *y, const qmat_t *W, const int8_t *xq, const float *xd) {
@@ -509,15 +512,15 @@ static void matvec(float *y, const qmat_t *W, const int8_t *xq, const float *xd)
  * activation vectors (xq[t] has W->cols values, xd[t] W->cols/32 scales). The
  * arithmetic for each (t, r) is the same as matvec_rows, so results are identical. */
 static void matmul_n(float *Y, const qmat_t *W, const int8_t *xq, const float *xd, int n) {
+#ifdef Q3_QPU
+    if (n == 1 && qpu_matvec(Y, W, xq, xd, matvec_rows)) return;   /* bit-identical to the ARM (E50, E52) */
+#endif
 #ifndef Q3_ROWSUM_CHAIN
     for (int t = 0; t < n; t++)
         for (int r = 0; r < W->rows; r++)
             Y[(size_t)t * W->rows + r] = exact_row(W->p + (size_t)r * (W->cols / 32) * 34, W->cols / 32,
                                                    xq + (size_t)t * W->cols, xd + (size_t)t * (W->cols / 32));
     return;
-#endif
-#ifdef Q3_QPU
-    if (n == 1 && qpu_matvec(Y, W, xq, xd, matvec_rows)) return;   /* bit-identical to the ARM (E50) */
 #endif
     int nb = W->cols / 32, rows = W->rows, r0 = 0;
 #ifdef MATVEC_TWO_ROWS

@@ -4,7 +4,7 @@
  * (allocated through the firmware mailbox), with the weights interleaved for the kernel (16 rows,
  * one per SIMD lane, stored as w + 128) and the block scales as fp32. The kernel (q3qpu_code.h,
  * from experiments/e50/qpu_fused.py) computes y[r] = sum over b of (scale * xd) * (float)dot32 in
- * q3pi's order, with IEEE fp32 multiply and add emulated by integer operations, so its output is
+ * the exact row sum rounded once (E52: q3pi's exact_row), from integer operations, so its output is
  * bit-identical to matvec_rows on the ARM. A row whose arithmetic met a denormal, infinity or NaN
  * is flagged (its flag word has bits above 7 set) and recomputed on the ARM; a matrix that does not fit stays on the ARM.
  *
@@ -162,7 +162,7 @@ static int qpu_init(int kmax) {
     qpu_v3d[0xe30 / 4] = 0xffffffffu;     /* DBQITC */
     if (!gbuf_alloc(&qpu_code, sizeof Q3QPU_CODE) || !gbuf_alloc(&qpu_code_am, sizeof Q3QPU_CODE_ARGMAX) ||
         !gbuf_alloc(&qpu_code_gl, sizeof Q3QPU_CODE_GLIST) || !gbuf_alloc(&qpu_code_glam, sizeof Q3QPU_CODE_GLAM) ||
-        !gbuf_alloc(&qpu_x, (size_t)(kmax / 32) * 34 * 4)) {
+        !gbuf_alloc(&qpu_x, ((size_t)(kmax / 32) * 34 + 1) * 4)) {
         fprintf(stderr, "q3qpu: no GPU memory for the kernel\n");
         return 0;
     }
@@ -196,7 +196,7 @@ static int qpu_upload_part_n(const qmat_t **ws, int n, int r0, int R) {
     m->nth = groups < QPU_N ? groups : QPU_N;
     size_t wbytes = (size_t)R * K + 16 * QPU_INFLIGHT * 2 * 4;   /* padding: reads past the last group */
     m->off_f = (wbytes + 63) & ~(size_t)63;
-    m->off_out = m->off_f + (size_t)R * nb * 4;
+    m->off_out = m->off_f + (size_t)R * (nb + 1) * 4;   /* E52: a base word per row */
     m->off_unif = m->off_out + (size_t)groups * 128;
     m->off_done = m->off_unif + (size_t)m->nth * 64;
     m->off_unif_am = m->off_done + (size_t)m->nth * 64;
@@ -211,29 +211,39 @@ static int qpu_upload_part_n(const qmat_t **ws, int n, int r0, int R) {
             if (((h >> 10) & 31) == 31) { gbuf_free(&m->g); return 0; }
         }
     uint32_t *stage = malloc((size_t)16 * K);
-    float *fst = malloc((size_t)16 * nb * 4);
+    uint32_t *fst = malloc((size_t)16 * (nb + 1) * 4);
     for (int g = 0; g < groups; g++) {
         for (int l = 0; l < 16; l++) {
             const uint8_t *row = qpu_src_row(ws, n, r0, g * 16 + l);
+            int br = 1 << 30;                  /* E52: the row's exponent base (its smallest scale) */
             for (int b = 0; b < nb; b++) {
                 uint16_t h;
                 memcpy(&h, row + b * 34, 2);
-                fst[b * 16 + l] = h2f(h);
+                int ef, mf = f16_split(h, &ef);
+                if (mf && ef < br) br = ef;
+            }
+            if (br == 1 << 30) br = 0;
+            for (int b = 0; b < nb; b++) {
+                uint16_t h;
+                memcpy(&h, row + b * 34, 2);
+                int ef, mf = f16_split(h, &ef), er = mf ? ef - br : 0;   /* er <= 29 for fp16 */
+                fst[b * 16 + l] = (uint32_t)mf << 21 | (uint32_t)(h >> 15) << 20 | (uint32_t)er << 12;
                 for (int k = 0; k < 8; k++) {
                     uint32_t w;
                     memcpy(&w, row + b * 34 + 2 + k * 4, 4);
                     stage[(b * 8 + k) * 16 + l] = w ^ 0x80808080u;   /* int8 w -> uint8 w + 128 */
                 }
             }
+            fst[nb * 16 + l] = (uint32_t)br;   /* after the row's blocks: its base */
         }
         memcpy(m->g.arm + (size_t)g * 16 * K, stage, (size_t)16 * K);
-        memcpy(m->g.arm + m->off_f + (size_t)g * nb * 64, fst, (size_t)nb * 64);
+        memcpy(m->g.arm + m->off_f + (size_t)g * (nb + 1) * 64, fst, (size_t)(nb + 1) * 64);
     }
     free(stage);
     free(fst);
     memset(m->g.arm + (size_t)R * K, 0, wbytes - (size_t)R * K);
     uint32_t *u = (uint32_t *)(m->g.arm + m->off_unif);
-    uint32_t gb = 16u * K, fb = (uint32_t)nb * 64, ob = m->g.bus + (uint32_t)m->off_out;
+    uint32_t gb = 16u * K, fb = (uint32_t)(nb + 1) * 64, ob = m->g.bus + (uint32_t)m->off_out;
     for (int q = 0; q < m->nth; q++) {
         int n = (groups - q + m->nth - 1) / m->nth;
         uint32_t v[16] = {m->g.bus + q * gb, (uint32_t)n, (m->nth - 1) * gb, ob + q * 128u, m->nth * 128u,
@@ -295,23 +305,35 @@ typedef void (*qpu_rows_fn)(float *, const qmat_t *, int, int, const int8_t *, c
 
 /* y = W x on the QPUs. Returns 0 (nothing written) when W is not in GPU memory or an input scale
  * is outside the kernel's domain; then the caller computes it on the ARM. */
-/* The x stream for one input: per block 32 x values, 128 * sum(x), xd. 0 if an xd is outside the
- * kernel's domain (denormal, inf, NaN). */
+/* The x stream for one input (E52): the exponent base of the xd values, then per block 32 x values,
+ * 128 * sum(x), and xd as m_x << 21 | exponent offset (m_x its 11-bit integer). 0 if an xd is outside
+ * the kernel's domain (negative, not of fp16 precision, subnormal, inf, NaN, or an offset > 255). */
 static int qpu_put_x(const int8_t *xq, const float *xd, int nb) {
-    uint32_t xs[64 * 34];
+    uint32_t xs[64 * 34 + 1];
+    int ex[64], mx[64], bx = 1 << 30;
     if (nb > 64) return 0;
     for (int b = 0; b < nb; b++) {
         uint32_t d;
         memcpy(&d, &xd[b], 4);
         uint32_t e = (d >> 23) & 255;
-        if ((d & 0x7fffffffu) && (e == 0 || e == 255)) return 0;
-        if (d & 0x1fffu) return 0;   /* the kernel's scale * xd is exact only for fp16-precision xd (E51b) */
-        int32_t sum = 0;
-        for (int i = 0; i < 32; i++) { int32_t v = xq[b * 32 + i]; xs[b * 34 + i] = (uint32_t)v; sum += v; }
-        xs[b * 34 + 32] = (uint32_t)(128 * sum);
-        xs[b * 34 + 33] = d;
+        if (!d) { mx[b] = 0; ex[b] = 0; continue; }
+        if ((d >> 31) || e == 0 || e == 255 || (d & 0x1fffu)) return 0;
+        mx[b] = (int)(((d & 0x7fffffu) | 0x800000u) >> 13);
+        ex[b] = (int)e - 137;                  /* xd = m_x * 2^ex */
+        if (ex[b] < bx) bx = ex[b];
     }
-    memcpy(qpu_x.arm, xs, (size_t)nb * 34 * 4);
+    if (bx == 1 << 30) bx = 0;
+    xs[0] = (uint32_t)bx;
+    for (int b = 0; b < nb; b++) {
+        int er = mx[b] ? ex[b] - bx : 0;
+        if (er > 255) return 0;
+        int32_t sum = 0;
+        uint32_t *o = xs + 1 + b * 34;
+        for (int i = 0; i < 32; i++) { int32_t v = xq[b * 32 + i]; o[i] = (uint32_t)v; sum += v; }
+        o[32] = (uint32_t)(128 * sum);
+        o[33] = (uint32_t)mx[b] << 21 | (uint32_t)er;
+    }
+    memcpy(qpu_x.arm, xs, ((size_t)nb * 34 + 1) * 4);
     __sync_synchronize();
     return 1;
 }
@@ -542,7 +564,7 @@ static int qpu_rows_lists(float *y, const qmat_t *W, const int *r0, const int *r
         for (int q = 0; q < nth; q++) {
             int c = cnt / nth + (q < cnt % nth);
             uint32_t v[16] = {0, (uint32_t)c, m->g.bus, m->g.bus + (uint32_t)m->off_out, 16u * K, qpu_x.bus,
-                              (uint32_t)nb, m->g.bus + (uint32_t)m->off_f, (uint32_t)nb * 64,
+                              (uint32_t)nb, m->g.bus + (uint32_t)m->off_f, (uint32_t)(nb + 1) * 64,
                               m->g.bus + (uint32_t)m->off_list + (uint32_t)start * 4u, 0};
             memcpy(u + q * 16, v, sizeof v);
             start += c;
@@ -570,7 +592,7 @@ static int qpu_rows_lists(float *y, const qmat_t *W, const int *r0, const int *r
 static size_t qpu_part_bytes(int R, int K) {
     int nb = K / 32, groups = R / 16, nth = groups < QPU_N ? groups : QPU_N;
     size_t w = (size_t)R * K + 16 * QPU_INFLIGHT * 2 * 4, o = (w + 63) & ~(size_t)63;
-    o += (size_t)R * nb * 4 + (size_t)groups * 128 + (size_t)nth * 64 * 3 + (size_t)nth * 192 + (size_t)QPU_N * 64;
+    o += (size_t)R * (nb + 1) * 4 + (size_t)groups * 128 + (size_t)nth * 64 * 3 + (size_t)nth * 192 + (size_t)QPU_N * 64;
     return (o + (size_t)groups * 4 + 4095) & ~(size_t)4095;
 }
 
@@ -621,7 +643,7 @@ static int qpu_argmax_lists(const qmat_t *W, const int *r0, const int *r1, int n
         for (int q = 0; q < nth; q++) {
             int c = cnt / nth + (q < cnt % nth);
             uint32_t v[16] = {0, (uint32_t)c, m->g.bus, m->g.bus + (uint32_t)m->off_am + q * 192u, 16u * K, qpu_x.bus,
-                              (uint32_t)nb, m->g.bus + (uint32_t)m->off_f, (uint32_t)nb * 64,
+                              (uint32_t)nb, m->g.bus + (uint32_t)m->off_f, (uint32_t)(nb + 1) * 64,
                               m->g.bus + (uint32_t)m->off_list + (uint32_t)start * 4u, 0};
             memcpy(u + q * 16, v, sizeof v);
             start += c;
