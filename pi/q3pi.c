@@ -524,7 +524,7 @@ static const int8_t *row_bases(const uint8_t *p, int rows, int nb) {
     return br;
 }
 
-typedef struct { int ok, bx; int32_t mx[256]; int16_t er[256]; } xprep_t;
+typedef struct { int ok, bx, ermax; int32_t mx[256]; int16_t er[256]; } xprep_t;
 static void xprep(xprep_t *P, const float *xd, int nb) {
     int ex[256], bx = 1 << 30;
     P->ok = nb <= 256;
@@ -540,7 +540,46 @@ static void xprep(xprep_t *P, const float *xd, int nb) {
     if (!P->ok) return;
     if (bx == 1 << 30) bx = 0;
     P->bx = bx;
-    for (int b = 0; b < nb; b++) P->er[b] = (int16_t)(P->mx[b] ? ex[b] - bx : 0);
+    P->ermax = 0;
+    for (int b = 0; b < nb; b++) {
+        P->er[b] = (int16_t)(P->mx[b] ? ex[b] - bx : 0);
+        if (P->er[b] > P->ermax) P->ermax = P->er[b];
+    }
+}
+
+/* E59: the same terms in a 128-bit two's-complement accumulator (hi:lo), for inputs whose scales
+ * spread too far for the int64 form (morsel G2's down_proj input: up to 23 octaves). Shifts up to 62:
+ * |t| < 2^41, so each shifted term is < 2^103 and 64 of them < 2^109. Returns 0 if a shift is larger
+ * (the caller then uses exact_row). The sum is exact; round_f128 rounds it once, as round_f32. */
+static inline int e52_add_wide(uint64_t *lo, int64_t *hi, uint16_t h, int32_t s, int br, const xprep_t *P, int b) {
+    int e16 = (h >> 10) & 31, m = h & 1023;
+    int mf = e16 ? m | 1024 : m, ef = e16 ? e16 - 25 : -24;
+    int64_t t = (int64_t)(mf * P->mx[b]) * s;
+    if (h >> 15) t = -t;
+    if (!t) return 1;
+    int d = ef - br + P->er[b];
+    if (d < 0 || d > 62) return 0;
+    uint64_t tl = (uint64_t)t << d;                     /* the low word of t * 2^d */
+    int64_t th = d ? t >> (64 - d) : (t < 0 ? -1 : 0);  /* the high word (arithmetic shift) */
+    uint64_t nl = *lo + tl;
+    *hi += th + (nl < tl);
+    *lo = nl;
+    return 1;
+}
+static float round_f128(uint64_t lo, int64_t hi, int e2) {
+    int neg = hi < 0;
+    if (neg) { lo = ~lo + 1; hi = (int64_t)(~(uint64_t)hi + (lo == 0)); }   /* the magnitude */
+    uint64_t uh = (uint64_t)hi;
+    if (!uh) return round_f32(neg, lo, e2);
+    int top = 63 - __builtin_clzll(uh), sh = top + 2;   /* keep the top 63 of 65 + top bits (2 <= sh <= 65) */
+    uint64_t mag;
+    int sticky;
+    if (sh < 64) { mag = (uh << (64 - sh)) | (lo >> sh); sticky = (lo & ((1ull << sh) - 1)) != 0; }
+    else if (sh == 64) { mag = uh; sticky = lo != 0; }
+    else { mag = uh >> 1; sticky = lo != 0 || (uh & 1); }
+    e2 += sh;
+    if (sticky) { mag = (mag << 1) | 1; e2--; }           /* below every rounding position */
+    return round_f32(neg, mag, e2);
 }
 
 /* term of one block, added to acc; returns 0 if its shift would exceed 15 */
@@ -569,6 +608,24 @@ static void matvec_rows(float *y, const qmat_t *W, int r0, int r1, const int8_t 
         int r = r0;
         if (!P.ok || !W->br) {
             for (; r < r1; r++) y[r - r0] = exact_row(W->p + (size_t)r * nb * 34, nb, xq, xd);
+            return;
+        }
+        if (P.ermax > 10) {   /* E59: a wide input: every row in 128 bits, the dots computed once */
+#pragma omp parallel for schedule(static) if (r1 - r >= 256)
+            for (int rr = r; rr < r1; rr++) {
+                const uint8_t *row = W->p + (size_t)rr * nb * 34;
+                uint64_t lo = 0;
+                int64_t hi = 0;
+                int ok = 1, br = W->br[rr];
+                for (int b = 0; b < nb; b++) {
+                    const uint8_t *blk = row + b * 34;
+                    PREFETCH_W(blk);
+                    uint16_t h;
+                    memcpy(&h, blk, 2);
+                    ok &= e52_add_wide(&lo, &hi, h, dot32_i8((const int8_t *)(blk + 2), xq + b * 32), br, &P, b);
+                }
+                y[rr - r0] = ok ? round_f128(lo, hi, br + P.bx) : exact_row(row, nb, xq, xd);
+            }
             return;
         }
 #ifdef MATVEC_TWO_ROWS

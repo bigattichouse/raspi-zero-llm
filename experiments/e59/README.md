@@ -84,6 +84,21 @@ results; x86 test harness linking both versions); G2 symbols identical on x86 an
 still cost about 37 ms a step: they are redone one row at a time (about 45 µs a row). The two-range
 kernel (above) is the real fix.
 
+**Second step, exact (2026-12-30): a 128-bit path for wide inputs.** When an input's activation scales
+spread by more than 10 octaves, `matvec_rows` sums every row in a two-word (128-bit) accumulator in one
+pass, with the dot products computed once (before: a failed int64 pass, then `exact_row` from scratch with
+the 512-bit path). `round_f128` rounds once, like `round_f32`. Tests: 1,280,000 random rows (12,867 wide
+calls, spreads up to 30 octaves, cancelling rows) bit-identical to `exact_row`; G2 symbols identical on x86
+and on the Pi; x86 speed unchanged (72 vs 73 tok/s back to back). Pi GPU build:
+
+| Run | before E59 | step 1 | step 2 |
+| --- | --- | --- | --- |
+| 31-symbol prompt + 64 | 5.87 sym/s | 6.20 | **6.74** |
+| 5 prompts × 180 | 4.45 sym/s | 4.66 | **4.99** |
+
+The flagged rows now cost about 23 µs each (about 11 ns a weight, one row at a time); read-back with
+them is 1.9 s against 4.0 s. The two-range kernel would remove most of the rest.
+
 ## Next (not done)
 
 1. Profile one step (QPU run, read-back, ARM attention, flagged rows) at short and long context.
