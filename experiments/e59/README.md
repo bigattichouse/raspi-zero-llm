@@ -99,12 +99,30 @@ and on the Pi; x86 speed unchanged (72 vs 73 tok/s back to back). Pi GPU build:
 The flagged rows now cost about 23 µs each (about 11 ns a weight, one row at a time); read-back with
 them is 1.9 s against 4.0 s. The two-range kernel would remove most of the rest.
 
+## Context length (after both exact steps)
+
+Pi GPU build, 31-symbol prompt, decode averaged over n symbols:
+
+| n | average position | decode | ms per symbol |
+| --- | --- | --- | --- |
+| 16 | ~39 | 7.42 sym/s | 135 |
+| 200 | ~131 | 5.23 | 191 |
+| 400 | ~231 | 3.95 | 253 |
+| 800 | ~431 | 2.95 | 339 |
+
+About **0.55 to 0.6 ms per context position** per symbol. Per position G2 reads 18 layers × (256 K + 256 V)
+floats and does about 37,000 multiply-adds (4 query heads share the one KV head): about 16 ns each with
+the exp, on the ARM. That path already has the E54 VFP short vectors and the shared-K loop, so few exact
+levers are left. Beyond about 250 symbols, attention costs more than the rest of the step. What would
+change it is lossy (int8 K/V for old positions, E18; dropping keys below max − T, E17), or a different
+model shape (fewer or smaller heads, or a shorter context: a design question for morsel).
+
 ## Next (not done)
 
 1. Profile one step (QPU run, read-back, ARM attention, flagged rows) at short and long context.
 2. Flagged `down_proj` vectors: a wider (96-bit) accumulator for that matrix only, or exclude the
    near-zero blocks exactly (a block whose scale is below the row's rounding threshold cannot change
    the rounded sum: needs a proof per row, not a guess).
-3. Attention on the QPUs, or the E17/E18 attention levers (zero overdraw exact-enough; int8 for old
+3. Attention (measured above: ~0.58 ms per position): the E17/E18 levers (zero overdraw exact-enough; int8 for old
    context) for long Morse contexts.
 4. ~~Read-back cost~~: explained above (the flagged rows are inside the read-back timer).
