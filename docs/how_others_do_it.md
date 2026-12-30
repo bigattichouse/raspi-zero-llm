@@ -135,6 +135,10 @@ Ulrich Kulisch (Karlsruhe, from the 1970s; *Computer Arithmetic and Validity*, 2
 
 The public reference (VideoCoreIV-AG100-R, 2013) documents the QPU instruction set, the texture units, the VPM and the V3D registers used throughout E50 to E56. Page 21 settles the thread question: two threads per QPU exist "for 3D fragment shader use ... if both the fragment shader programs are marked as threadable", and general-purpose programs submitted through `V3DPRQPC` / `V3DPRQUA` (as py-videocore, GPU_FFT and q3pi do) run single-threaded.
 
+### llama.cpp on the Pi Zero (measured)
+
+llama.cpp (ggml-org; master `6790357d4`, built static for ARMv6 with zig) runs Gemma 3 270M Q8_0 on the Pi Zero W at **0.25 tok/s decode and 0.75 tok/s prompt** (1 thread). On this CPU its Q8_0 dot product is the generic scalar loop (the fast ARM paths need NEON), fp16 scales go through a 256 KB table, and there is no VideoCore IV backend. It already had two things q3pi added late: logits only where needed, and batched prefill. Details and build recipe: [`experiments/e50/llamacpp_baseline.md`](../experiments/e50/llamacpp_baseline.md).
+
 ### CMSIS-NN: int8 kernels for Cortex-M without a vector unit
 
 [CMSIS-NN](https://github.com/ARM-software/CMSIS-NN) by Arm (Apache-2.0) runs int8 networks on Cortex-M4/M7 cores, which have only the 32-bit "DSP" SIMD instructions of ARMv6/ARMv7E-M. Its inner loops read four int8 values as one word, widen them with `SXTB16` (bytes 0 and 2, then 1 and 3 with a rotate) and multiply-accumulate two int16 pairs at once with `SMLAD`.

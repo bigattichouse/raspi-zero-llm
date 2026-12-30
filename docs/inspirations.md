@@ -4,6 +4,8 @@ One list of the ideas tried in this project to run Gemma 3 270M on a Raspberry P
 
 Last update: 2026-12-30.
 
+**For comparison, llama.cpp** (current master, untuned for this chip) gets 0.25 tok/s decode and 0.75 tok/s prompt on the same board ([`llamacpp_baseline.md`](../experiments/e50/llamacpp_baseline.md)).
+
 **Where it stands (Pi Zero W, 5 prompts x 32 tokens):** the CPU build decodes at 0.61 tok/s and reads prompts at 1.5 tok/s. The GPU build (`-DQ3_QPU`) decodes at **4.43 tok/s exact** (4.83 with `--cull 0.6`) and reads prompts at **11.1 tok/s**. Its tokens are identical to the CPU build's. The plain-C starting point was 0.25 tok/s.
 
 ## From games and graphics
