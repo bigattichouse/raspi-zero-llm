@@ -35,6 +35,8 @@ The same engine also runs Qwen3-0.6B, Qwen3-1.7B and MiniCPM5-2B. On the Pi Zero
 | GPU build, exact (E51b-d: exact short multiply, 6-instruction word loop) | 3.57 tok/s | 280 | 14x | identical |
 | **GPU build, exact (E51f-g: reliable CMA fit, attention and quantization in VFP vectors)** | **4.00 tok/s** | **250** | **16x** | **identical** |
 | GPU build, `--cull 0.6` (E51i-j: vector centroid scoring, masked argmax on the GPU) | 4.45 tok/s | 225 | 18x | the same as the CPU build's `--cull 0.6` |
+| **GPU build, exact sum (E52: the new reference, both builds)** | **4.41 tok/s** | **227** | **18x** | **identical to the E52 CPU build; closer to fp32 (KL 7.6e-3 vs 8.0e-3)** |
+| GPU build, exact sum, `--cull 0.6` | 4.80 tok/s | 208 | 19x | the same as the E52 CPU build's `--cull 0.6` |
 
 In the same session the CPU build measured 0.63 tok/s (1,587 ms), so the GPU build is **5.2x the best exact CPU build**. It is also faster than the CPU build with lossy culling at 30 %.
 
@@ -98,6 +100,14 @@ In the same session the CPU build measured 0.63 tok/s (1,587 ms), so the GPU bui
 | Memory from Linux's CMA pool through the `vcsm-cma` driver (`cma=320M`) instead of a large `gpu_mem` split; large matrices in 12 MB parts | Raspberry Pi kernel's vc_sm_cma driver, as rpi-vcsm uses it | The whole model (291 MB) in GPU-visible memory; the kernel frees it when q3pi exits. `gpu_mem=368` had left the Pi unbootable |
 | Shared DMA setup only inside the hardware mutex | VideoCore IV reference guide (VPM DMA is shared by all QPUs) | A correctness fix: two QPUs writing it at once hung the GPU |
 
+## The exact row sum (E52, both builds)
+
+| Trick | Source | CPU build | GPU build |
+| --- | --- | --- | --- |
+| Exact dot product: add the products exactly in a wide fixed-point accumulator and round once | Ulrich Kulisch's exact dot product (1970s-80s; the "long accumulator", later superaccumulators) | The new reference: an int64 fast path, a 512-bit general path, one rounding (200,000 rows against exact rationals: 0 differ). More accurate than the per-block float chain (worst relative error 0.5 ulp against 0.40; KL to fp32 7.6e-3 against 8.0e-3). 0.61 tok/s against 0.64 | The float chain's 250 instructions per block become about 40: 345 → 264. 4.0 → 4.41 tok/s, tokens identical to the CPU build |
+| 64-bit integers from 32-bit adds with the carry flag | multi-word arithmetic on 8- and 16-bit CPUs (ADC since the 6502 and Z80) | `adds` / `adc` (by the compiler) | The QPU's add and subtract set C (carry / borrow, measured): a 64-bit add is 3 instructions |
+| Precomputed exponent bases per row | block floating point bookkeeping | One byte per row at load; one pass per row | The base after each row's scale words; the x stream starts with the vector's base |
+
 ## Tested on one build, not used (or not yet) on the other
 
 | Trick | Source | CPU build | GPU build |
@@ -130,6 +140,7 @@ In the same session the CPU build measured 0.63 tok/s (1,587 ms), so the GPU bui
 - IEEE 754 (1985).
 - [Demiurge](https://github.com/Aero-by-AI/demiurge) (Aero-by-AI, MIT).
 - [ZynqGPT-885K](https://huggingface.co/Rand0m-Unkn0wn/ZynqGPT-885K) (Rand0m-Unkn0wn, MIT).
+- U. Kulisch, the exact dot product (*Computer Arithmetic and Validity*, 2008, and earlier work from the 1970s).
 - [cinemaESP32](https://github.com/kyoro/cinemaESP32) (kyoro, MIT).
 - Google, Gemma 3 (the model).
 - The author's own projects: `../Compiled-Model` (blocked GEMV, compiled weights, rom-math).

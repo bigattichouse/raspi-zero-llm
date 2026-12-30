@@ -127,7 +127,13 @@ The exact sum is closer to the real model, most of all in the tails. The two ari
 - **The QPU kernel**: per block, one `mul24` for m_f x m_x, two for x |s| (10-bit and 9-bit halves), the 41-bit product shifted by the exponent offset into a 64-bit two's-complement sum. **The QPU's add and subtract set the C flag** (carry / borrow, checked on 16 pairs), so a 64-bit add is 3 instructions. Once per row: one 64-bit → fp32 rounding. A running maximum of the offset flags a row that needs more than 15 (the ARM redoes it). The scale stream holds m_f << 21 | sign << 20 | offset << 12 per block, plus the row's exponent base. The x stream starts with the vector's base and holds m_x << 21 | offset per block. **345 → 264 instructions.**
 - **Results**: bit-identical to the exact reference on random and real Gemma matrices. 16384x640 7.5 → 6.9 ms. The kernel is no longer instruction-bound (its instructions alone would take about 2.3 ms); it runs at about 1.7 GB/s against 2.3 GB/s for pure streaming. More requests in flight (4 to 7) and the L2 alias for the x stream did not help. **q3pi: 4.44 tok/s exact (225 ms/token), tokens identical to the E52 CPU build** (5 prompts x 32), against 4.0 with the float chain.
 - Note: the x86 and ARM CPU builds do not give identical tokens (gcc contracts multiply-adds into FMA on x86, `-march=native`), with either arithmetic. The comparison that counts is the ARM CPU build against the GPU build.
-- **To do: the CPU build's `exact_row` is a plain two-pass loop: 0.31 tok/s against 0.64 with the float chain.** It needs the GPU's single-pass form (precomputed row bases), two rows per pass and PLD.
+- **The CPU build's fast form** (each row's exponent base precomputed at load, the activation scales split once per call, one pass with two rows and PLD, the term added branch-free): **0.31 → 0.61 tok/s** (the float chain: 0.64), the same tokens as the two-pass form on x86 and ARM.
+- **Both modes, 5 prompts x 32:**
+
+| Build | exact | `--cull 0.6` |
+| --- | --- | --- |
+| CPU (E52) | 0.54 to 0.61 tok/s | 0.76 tok/s |
+| **GPU (E52)** | **4.41 tok/s**, the CPU build's tokens | **4.80 tok/s**, the CPU build's tokens |
 
 (Side finding: the x86 OpenMP build took 69 minutes, 570 CPU-minutes, for the 40 prompts that the single-threaded exact-sum build ran in 4: the per-row OpenMP loops thrash on these small matrices. Worth fixing for the x86 build.)
 
