@@ -87,3 +87,4 @@ Last update: 2026-12-30.
 | Narrower multiplies with known widths (E51c, E51h) | 0 to 3 instructions saved |
 | Weights streamed from the SD card (E24b) | 49x slower |
 | FFN activation skipping (E25) | KL as large as Q8 itself for 8 % of the bytes |
+| Two rows x two prompt positions per pass on the ARM11 (E54) | exact, but 1.3 against 1.5 tok/s for prompts: four dot chains spill registers, and the shared unpacking saves less than that costs |

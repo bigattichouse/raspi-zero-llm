@@ -149,6 +149,7 @@ The exact sum is closer to the real model, most of all in the tails. The two ari
 
 - **RoPE rounding without `nearbyintf`, `rmsnorm`'s output in VFP short vectors** (both builds; the same values): GPU decode 4.45 → 4.49 tok/s, CPU prompt 1.3 → 1.5 tok/s, tokens identical.
 - **Two prompt tokens per QPU pass** (`fused(npos=2)`, 418 instructions). Each texture load serves both vectors (8 multiply-adds per word, alternating into two sums), the exact sum runs twice per block into two 64-bit accumulators, and each group writes 3 rows. Bit-identical for both positions on random and real matrices. One pass costs about 0.55x two single passes (2048x640: 1.16 against 2.17 ms). In q3pi the prompt is cached two tokens at a time (`step_multi(n = 2)`, the same arithmetic per position), the last token alone with the head. Layer matrices get the 2-position areas; the head does not (294 MB in CMA). **Prompt 8.5 → 11.1 tok/s, tokens identical.** Inspiration: batched prefill (GEMM instead of GEMV; llama.cpp's prompt batches).
+- **The CPU build's prompts two at a time** (a 2x2 SMLAD kernel: two weight rows x two positions, each unpacked word used twice): exact, but **slower**, 1.3 against 1.5 tok/s (5 prompts, repeated). The four interleaved dot chains spill registers on the ARM11. Not kept; the CPU build processes prompts one token at a time.
 - The inspirations, with sources, are gathered in [`inspirations.md`](inspirations.md).
 
 ## Levers left (as of 2026-12-29, at 3.30 tok/s exact; see E51 above for what changed)
