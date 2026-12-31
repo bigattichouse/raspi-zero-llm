@@ -55,6 +55,6 @@ So for int8 there are no dominant pairs to store. The complete 65,536-entry prod
 
 - exp tab8p3 on AVX2: 0.55 ns/element, the same as poly5 and glibc's vector expf (0.50); no gain on this CPU.
 - GELU lin1024: 1.4 ns scalar (exact tanhf: 7.9), 0.85 ns AVX2; the 256 KB fp16 table is a little faster on this CPU (1.05 / 0.61) but 5x slower on the GPU. A 1–4 KB table fits in L1 and in GPU shared memory: the GPU test is open.
-- rsqrt / rcp table seeds are slower than the x86 hardware estimate instructions; they are for hardware without them.
+- rsqrt / rcp table seeds are slower than the x86 hardware estimate instructions; they are for hardware without them. The same holds on the Pi Zero's VFP (E62: 53 vs 46 cycles for rsqrt, 34 vs 24 for 1/x).
 
 Data: `experiments/e13*`, `experiments/code_histograms.jsonl`, `experiments/act_hit_rates.jsonl`; tools: `tools/code_histograms.py`, `tools/act_hit_rates.py`.

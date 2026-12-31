@@ -151,6 +151,14 @@ The public reference (VideoCoreIV-AG100-R, 2013) documents the QPU instruction s
 
 llama.cpp (ggml-org; master `6790357d4`, built static for ARMv6 with zig) runs Gemma 3 270M Q8_0 on the Pi Zero W at **0.25 tok/s decode and 0.75 tok/s prompt** (1 thread). On this CPU its Q8_0 dot product is the generic scalar loop (the fast ARM paths need NEON), fp16 scales go through a 256 KB table, and there is no VideoCore IV backend. It already had two things q3pi added late: logits only where needed, and batched prefill. Details and build recipe: [`experiments/e50/llamacpp_baseline.md`](../experiments/e50/llamacpp_baseline.md).
 
+### pi-llm and Gilzone's guide: stock engines on the Pi Zero 2 W
+
+[pi-llm](https://github.com/ravijo/pi-llm) by Ravi Joshi and [Installing-a-LLM-on-Raspberry-Pi-Zero-2-W](https://github.com/Gilzone/Installing-a-LLM-on-Raspberry-Pi-Zero-2-W) by Gilzone run SmolLM2-135M at 4 bits on the Zero 2 W (four Cortex-A53 cores with NEON, about 4x to 8x the Zero W's ARM11 for this work). pi-llm: llama.cpp built on the board, Q4_K_M, 2 GB swap, 9–11 tok/s generation, stock clocks. Gilzone: Ollama, Q4_K_S, swap and `vm.swappiness=80`, 3.2–5.5 tok/s, about 4.5 with an overclock to 1.1 GHz.
+
+| What it does | How | What this project takes | Status |
+| --- | --- | --- | --- |
+| a usable chat model on a 512 MB Pi | a 135M model at 4 bits (about 90 MB), a stock engine, swap | nothing new: q3pi fits in RAM without swap, 4-bit rounding on Gemma 3 270M is lossy here (FFN at 4 bits: KL 0.47), and overclocking is out. A smaller model is the one real lever they show | noted |
+
 ### CMSIS-NN: int8 kernels for Cortex-M without a vector unit
 
 [CMSIS-NN](https://github.com/ARM-software/CMSIS-NN) by Arm (Apache-2.0) runs int8 networks on Cortex-M4/M7 cores, which have only the 32-bit "DSP" SIMD instructions of ARMv6/ARMv7E-M. Its inner loops read four int8 values as one word, widen them with `SXTB16` (bytes 0 and 2, then 1 and 3 with a rotate) and multiply-accumulate two int16 pairs at once with `SMLAD`.

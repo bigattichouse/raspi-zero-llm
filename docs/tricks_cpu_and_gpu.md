@@ -69,7 +69,7 @@ In the same session the CPU build measured 0.63 tok/s (1,587 ms), so the GPU bui
 | --- | --- | --- | --- |
 | Block floating point (Q8_0: 32 int8 weights share one fp16 scale; activations quantized the same way) | 1970s DSPs; NICAM digital audio (1980s); the Q8_0 format of llama.cpp / GGML | The inner loop is integer only. The model is 3.8x smaller than fp32 (290 MB) at KL 2.7e-3, no measurable task change | The same format, laid out again at load: 1 byte per weight (w + 128) plus an fp32 scale per block. The GPU works only on integers inside a block |
 | Memory-mapped model file | 1980s Unix `mmap` | Load in 0.00 to 0.02 s; the OS pages weights in on use | Still mapped, but every matrix is copied once into GPU-visible memory: load takes about 27 s |
-| Table seed + one Newton step for 1/sqrt and 1/x | Quake III's fast inverse square root (1999) | On; error at the noise floor | Unchanged: norms stay on the ARM |
+| Table seed + one Newton step for 1/sqrt and 1/x | Quake III's fast inverse square root (1999) | On; error at the noise floor; slower than the VFP (53 vs 46 cycles), 0.005 % of a token (E62) | Unchanged: norms stay on the ARM |
 | exp from the float's exponent bits + a short polynomial | Schraudolph (1999); polynomial fitted with Lawson's minimax algorithm (1961) | On; at the noise floor | Unchanged: attention stays on the ARM |
 | Lookup table + linear interpolation for GELU / SiLU | sine tables in 1980s demos and games | On; at the noise floor once the interpolation is unbiased | Unchanged |
 | Taylor series for sin/cos; RoPE frequencies hoisted out of the loop | 18th century; loop-invariant hoisting (1970s compilers), as in `../Compiled-Model` | On; the hoisting made no measurable speed change (under 1 %, as predicted) | Unchanged |
