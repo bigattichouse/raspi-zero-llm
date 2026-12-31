@@ -18,7 +18,7 @@
  *             [--draft DRAFT.q3pi --k K]
  *   --prompts: token ids, one prompt per line (default: data/prompts.ids)
  *   --cull F : score only the best clusters up to share F of the vocabulary
- *              (default 0.6 for Gemma 3, 0 = all = exact for the others)
+ *              (default 0 = all = exact; lossy, opt-in: docs/lossy_options.md)
  */
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -1245,7 +1245,7 @@ int main(int argc, char **argv) {
     }
     load(argv[1]);
     int cull_given = g_cull >= 0;
-    if (g_cull < 0) g_cull = GEMMA ? 0.6f : 0;
+    if (g_cull < 0) g_cull = 0;   /* exact by default (E60); --cull is opt-in */
     if (NCLU == 0) g_cull = 0;   /* no vocabulary clusters in the file: full LM head */
     math_init();
     state_alloc();
