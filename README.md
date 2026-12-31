@@ -1,6 +1,6 @@
 # Run a language model on a Raspberry Pi Zero
 
-Gemma 3 270M on a Pi Zero W (1 GHz ARM11, 512 MB), with the small C engine `q3pi` and the Zero's idle GPU.
+Gemma 3 270M on a Pi Zero W (1 GHz ARM11, 512 MB), with the small C engine `q3pi` and the Zero's idle GPU.  The goal was to run 270M (about twice the size of other LLMs on raspi zero) at Q8 (twice the Q4 of the others) without sacrificing quality.
 
 | Pi Zero W, Gemma 3 270M | Tokens/s |
 |---|---|
@@ -8,7 +8,7 @@ Gemma 3 270M on a Pi Zero W (1 GHz ARM11, 512 MB), with the small C engine `q3pi
 | `q3pi`, CPU | **0.65** |
 | `q3pi`, CPU + GPU | **4.47** |
 
-Output is exact: the same tokens as the engine on a PC, bit for bit.
+Output is exact: the same tokens as the engine on a PC, bit for bit.   You CAN run culled and squeeze more performance at considerable loss.
 
 - [QUICKSTART.md](QUICKSTART.md): the shortest path.
 - [HACKS.md](HACKS.md): every trick, its gain, its source.
