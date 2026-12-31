@@ -55,9 +55,24 @@ The gain (about 8 ms a symbol) is less than the E59 estimate (about 43 ms of fla
 Part of that was already removed by E59's two exact steps, and the raw runs cost QPU time. At long
 context the ARM attention (~0.58 ms per position) dominates, so the gain is smaller there.
 
+## Where a G2 step goes now (E60 build)
+
+From the difference of two runs (31-symbol prompt + 16 and + 80: 64 decode steps, positions ~47 to ~111):
+
+| Per decode step | ms |
+| --- | --- |
+| QPU run (100 M body weights, including the second raw run of wide inputs) | ~80 |
+| read-back and the ARM's 128-bit joins | ~9 |
+| x streams | ~2 |
+| ARM: attention (~0.58 ms per position, E59) and everything else | ~61 |
+| total | ~152 (6.6 sym/s at these positions) |
+
+The QPU run is about 0.8 ms per million body weights at Q8 (~1.3 GB/s). This is the number that scales
+with a bigger body.
+
 ## Next (exact)
 
-1. Profile one step again: QPU run, read-back, attention, the rest of the ARM work.
+1. ~~Profile one step again~~: done (above).
 2. One raw run per wide input instead of two: a kernel that also returns the rounding-free sum of the
    upper range in a second 64-bit register (two accumulators, one pass over the weights).
 3. Attention on the ARM for long Morse contexts (the exact levers left there are few, E59).
