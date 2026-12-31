@@ -7,7 +7,7 @@
 | `q3qpu: /dev/vcio or /dev/mem (run as root)` | not root | `sudo` |
 | `no V3D ... is vc4-kms-v3d on?` | the KMS driver still owns the GPU | `#` before `dtoverlay=vc4-kms-v3d`, reboot |
 | `q3qpu: QPU timeout`, or the Pi stops answering | a GPU hang | unplug and replug |
-| GPU build slow, few matrices "in GPU memory" | no `cma=320M`, or the pool is fragmented | check `cat /proc/cmdline`; reboot before the run |
+| GPU build slow, few matrices "in GPU memory" | no `cma=320M`, or the pool is fragmented | check `cat /proc/cmdline`; reboot, then run before anything else (even a `gcc` build can scatter pinned pages through the pool: 3.0 instead of 4.47 tokens/s, E62) |
 | `token id N outside the vocabulary` | prompt ids made for another model | `tools/encode.py --model` with this model |
 | `unknown header flags` | a file from a newer converter or a Morse model | convert again with this repo's `fit_pi.py` |
 | CPU build slower than 0.65 tokens/s | the Pi is in GPU mode (less RAM: the file pages in and out) | restore the normal boot files |
