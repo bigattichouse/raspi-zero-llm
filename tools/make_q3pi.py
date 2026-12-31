@@ -3,9 +3,6 @@
 
 usage: make_q3pi.py MODEL_DIR CLUSTERS_BIN OUT      (CLUSTERS_BIN "-": one cluster, for a tiny vocabulary)
 
-A folder with morse.json (tools/export_morsel.py) is a morsel model: header flag bit 3, the head
-scale folded into the head, the second norm (model.unit_norm.weight) after the final norm.
-
 Layout (little endian, every section aligned to 64 bytes):
   header  : magic "Q3PI", version 1, then int32 fields (see HDR below) and float32
             rope_local, rope_global, attn_scale
@@ -30,7 +27,8 @@ llama = cfg.get("model_type") == "llama"   # qwen3 without q/k norm (MiniCPM5)
 D, NL, NH, NKV, HD, FF, V = (t["hidden_size"], t["num_hidden_layers"], t["num_attention_heads"],
                              t["num_key_value_heads"], t["head_dim"], t["intermediate_size"], t["vocab_size"])
 tied = t.get("tie_word_embeddings", cfg.get("tie_word_embeddings", True))
-morse = json.load(open(f"{mdir}/morse.json")) if os.path.exists(f"{mdir}/morse.json") else None
+if os.path.exists(f"{mdir}/morse.json"):
+    sys.exit("a morsel model: no longer supported here (see ../morsel/pi_zero, quake3-model commit d186fd2)")
 
 W = {}
 for f in sorted(glob.glob(f"{mdir}/*.safetensors")):
@@ -89,14 +87,12 @@ elif rp and "rope_theta" in rp:
     rope_local = rope_global = rp["rope_theta"]
 attn_scale = 1.0 / np.sqrt(t.get("query_pre_attn_scalar", HD)) if gemma else 1.0 / np.sqrt(HD)
 stop = (1, 106) if gemma else (151645, 151643)
-if morse:
-    stop = (-1, -1)   # Morse symbols: no stop token
 if llama:
     eos = cfg.get("eos_token_id", 1)
     eos = eos if isinstance(eos, list) else [eos]
     stop = (eos[0], eos[-1])
-# header flags: bit 0 gemma3, bit 1 no q/k norm (llama), bit 2 separate (untied) LM head, bit 3 morsel
-flags = (1 if gemma else 0) | (2 if llama else 0) | (0 if tied else 4) | (8 if morse else 0)
+# header flags: bit 0 gemma3, bit 1 no q/k norm (llama), bit 2 separate (untied) LM head
+flags = (1 if gemma else 0) | (2 if llama else 0) | (0 if tied else 4)
 HDR = [flags, D, NL, NH, NKV, HD, FF, V, 512 if gemma else 0, stop[0], stop[1]]
 fh.write(b"Q3PI" + struct.pack("<i", 1) + struct.pack(f"<{len(HDR)}i", *HDR)
          + struct.pack("<3f", rope_local, rope_global, attn_scale))
@@ -106,11 +102,8 @@ put(struct.pack("<i", C) + cstart.tobytes()); put(cent.astype(np.float32).tobyte
 E = get("model.embed_tokens.weight")[tok_of]
 put(q8_0(E))
 if not tied:
-    # morsel: head(unit * s) = (s * head)(unit); a power-of-two s changes only the fp16 scales, exactly
-    put(q8_0(get("lm_head.weight")[tok_of] * np.float32(morse["head_scale"] if morse else 1.0)))
+    put(q8_0(get("lm_head.weight")[tok_of]))
 put(norm("model.norm.weight"))
-if morse:
-    put(norm("model.unit_norm.weight"))
 for l in range(NL):
     p = f"model.layers.{l}."
     put(norm(p + "input_layernorm.weight")); put(norm(p + "post_attention_layernorm.weight"))
@@ -123,5 +116,5 @@ for l in range(NL):
     for n in ("gate_proj", "up_proj", "down_proj"):
         put(q8_0(get(p + "mlp." + n + ".weight")))
 pad()
-print(f"wrote {out}: {fh.tell() / 1e6:.1f} MB, gemma={gemma}, llama={llama}, tied={tied}, morse={bool(morse)}, V={V}, clusters={C}")
+print(f"wrote {out}: {fh.tell() / 1e6:.1f} MB, gemma={gemma}, llama={llama}, tied={tied}, V={V}, clusters={C}")
 fh.close()

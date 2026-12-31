@@ -84,6 +84,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `pi/flash_sd.sh`: writes a prepared Raspberry Pi OS image to a USB-attached SD card (USB-only, unmounted, typed confirmation, full read-back check). `pi/README.md`: Pi Zero USB Ethernet gadget setup (cloud-init, fixed MACs, host in NetworkManager shared mode).
 - `data/chat40.txt`, `data/chat40.ids`: 40 more Gemma chat prompts for answer-change counts (culling sweep, E48).
 - E50 (branch `e50-qpu`, `experiments/e50/`): the Pi Zero's VideoCore IV QPUs for compute. py-videocore sgemm 8.0 GFLOPS (ARM11 numpy 0.0285); `qpu_bw.py` streaming read 1.0-1.2 GB/s on 12 QPUs. Notes for resuming the work, including the Pi's GPU configuration.
+- `q3pi`: a clear error for a token id outside the vocabulary (ids made for another model used to crash it), and for unknown header flags (E61).
 - E60: `Q3QPU_CODE_RAW2`, two exponent ranges in one pass (two 64-bit sums): G2 7.15 → 7.32 sym/s short context, 5.20 → 5.29 over 5 × 180, symbols identical; `Q3QPU_RAW1=1` for the two-pass form.
 - E60 (`experiments/e60/`): wide inputs exact on the Pi Zero's QPUs: a raw kernel (`Q3QPU_CODE_RAW`, the exact 64-bit row sums), run once per exponent range of the input; the ARM adds the ranges in 128 bits and rounds once. Morsel G2: no rows redone on the ARM (774,082 before in 5 × 180 symbols), decode 6.75 → 7.16 sym/s (short context), 4.98 → 5.17 (5 × 180), prompts 10.5 → 11.5; symbols identical. `Q3QPU_WIDECHECK=1` checks every wide call against the ARM.
 - `docs/old_school_tricks.md`: running tally of the old techniques used or tested, with origin, status and measured effect.
@@ -100,6 +101,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The reference uses fp32, not fp16. fp16 resolution at log p = -20 is 0.016, which is too coarse.
 - Decode GEMV runs on one thread (R9). With 16 threads, thread wake-up made decode 15x slower, and the summation order changed with the thread count.
 - Scalar clamps use `minss`/`maxss` and `cvtss2si`. The libm min, max, and lrint functions were library calls, and they made scalar Schraudolph exp slower than libm `expf`.
+
+### Removed
+- Morse model support (E61): `q3pi`'s header flag bit 3, `tools/export_morsel.py`, the morsel parts of `make_q3pi.py`, and the G2 scripts and data in `experiments/e59/`. Logged in full in `../morsel/pi_zero/`; the last commit with Morse support is `d186fd2`. The general engine work from E59 and E60 stays.
 
 ### Fixed
 - AVX2 interpolation table: x near the top of the range was clamped before the fraction (error 1.3e-4); the index is clamped now, not x.
