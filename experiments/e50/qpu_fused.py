@@ -51,7 +51,9 @@ def fused(asm, argmax=False, glist=False, npos=1, raw=False):
     raw=True (E60, normal mode only): no rounding; each group writes the rows' exact 64-bit sums
     (low words, then high words), the high word 0x7fffffff if a term was shifted by more than 15 (a
     valid sum is below 2^62). The host adds the sums of the exponent ranges of a wide input and
-    rounds once."""
+    rounds once.
+    raw=2 (E60): two sums in one pass, a block's term going to the second when bit 8 of its X word is
+    set; 4 rows per group (first sum low, high, second sum low, high)."""
     assert npos == 1 or not (argmax or glist)
     assert not raw or (npos == 1 and not argmax and not glist and E52)
     two = npos == 2
@@ -121,8 +123,8 @@ def fused(asm, argmax=False, glist=False, npos=1, raw=False):
     mov(ra28, 0)                        # the rows' flags (E52: the largest exponent offset)
     if E52:
         mov(ra27, 0)                    # E52: the high word
-        if two:
-            mov(rb28, 0)                # the second vector's 64-bit sum
+        if two or raw == 2:
+            mov(rb28, 0)                # the second vector's (raw=2: the second range's) 64-bit sum
             mov(rb29, 0)
     L.block
     if 'noscale' not in DROP:
@@ -190,7 +192,8 @@ def fused(asm, argmax=False, glist=False, npos=1, raw=False):
         o.last_w = 'ra25'
         if 'nofloat' not in DROP:
             o.begin(pool=[r for r in fm + fa if r.name not in ('r1', 'r2')])
-            emit_e52_block(o, ra25, rb25, rb26, rb27, ra27, ra28, fm)
+            emit_e52_block(o, ra25, rb25, rb26, rb27, ra27, ra28, fm,
+                           split=(rb28, rb29) if raw == 2 else None)
             o.end()
         else:
             o('iadd', rb27, rb27, ra25)
@@ -300,7 +303,10 @@ def fused(asm, argmax=False, glist=False, npos=1, raw=False):
         if two:
             mov(vpm, rb28)
         mov(vpm, ra27 if raw else ra28)
-        setup_dma_store(nrows=3 if two else 2)
+        if raw == 2:
+            mov(vpm, rb28)
+            mov(vpm, rb29)
+        setup_dma_store(nrows=3 if two else 4 if raw == 2 else 2)
         start_dma_store(rb10 if glist else ra3)
         wait_dma_store()
         mutex_release()

@@ -34,13 +34,14 @@ typedef struct {
     size_t off_f, off_out, off_unif, off_done, off_unif_am, off_am, off_unif_gl, off_list;   /* _am: argmax; _gl: group list */
     int has2;                     /* E54: also the 2-position kernel's uniforms and output */
     int efmax;                    /* E60: the largest scale exponent offset in this part (er in F) */
+    size_t off_unif4, off_out4;   /* E60: the two-range raw kernel's uniforms and output (0: none) */
     size_t off_unif2, off_out2;
     uint32_t run;
 } qpu_mat_t;
 
 static int qpu_mb = -1, qpu_memfd = -1, qpu_cma = -1;
 static volatile uint32_t *qpu_v3d;
-static gbuf_t qpu_code, qpu_code_am, qpu_code_gl, qpu_code_glam, qpu_code_p2, qpu_code_raw, qpu_x;
+static gbuf_t qpu_code, qpu_code_am, qpu_code_gl, qpu_code_glam, qpu_code_p2, qpu_code_raw, qpu_code_raw2, qpu_x;
 static int qpu_up_two;            /* E54: parts uploaded now get the 2-position kernel's areas */
 static qpu_mat_t qpu_mats[512];
 static int qpu_nmats;
@@ -167,7 +168,8 @@ static int qpu_init(int kmax) {
     qpu_v3d[0xe30 / 4] = 0xffffffffu;     /* DBQITC */
     if (!gbuf_alloc(&qpu_code, sizeof Q3QPU_CODE) || !gbuf_alloc(&qpu_code_am, sizeof Q3QPU_CODE_ARGMAX) ||
         !gbuf_alloc(&qpu_code_gl, sizeof Q3QPU_CODE_GLIST) || !gbuf_alloc(&qpu_code_glam, sizeof Q3QPU_CODE_GLAM) ||
-        !gbuf_alloc(&qpu_code_p2, sizeof Q3QPU_CODE_P2) || !gbuf_alloc(&qpu_code_raw, sizeof Q3QPU_CODE_RAW) || !gbuf_alloc(&qpu_x, ((size_t)(kmax / 32) * 68 + 2) * 4)) {
+        !gbuf_alloc(&qpu_code_p2, sizeof Q3QPU_CODE_P2) || !gbuf_alloc(&qpu_code_raw, sizeof Q3QPU_CODE_RAW) ||
+        !gbuf_alloc(&qpu_code_raw2, sizeof Q3QPU_CODE_RAW2) || !gbuf_alloc(&qpu_x, ((size_t)(kmax / 32) * 68 + 2) * 4)) {
         fprintf(stderr, "q3qpu: no GPU memory for the kernel\n");
         return 0;
     }
@@ -177,6 +179,7 @@ static int qpu_init(int kmax) {
     memcpy(qpu_code_glam.arm, Q3QPU_CODE_GLAM, sizeof Q3QPU_CODE_GLAM);
     memcpy(qpu_code_p2.arm, Q3QPU_CODE_P2, sizeof Q3QPU_CODE_P2);
     memcpy(qpu_code_raw.arm, Q3QPU_CODE_RAW, sizeof Q3QPU_CODE_RAW);
+    memcpy(qpu_code_raw2.arm, Q3QPU_CODE_RAW2, sizeof Q3QPU_CODE_RAW2);
     return 1;
 }
 
@@ -217,6 +220,12 @@ static int qpu_upload_part_n(const qmat_t **ws, int n, int r0, int R) {
         m->off_unif2 = (total + 63) & ~(size_t)63;
         m->off_out2 = m->off_unif2 + (size_t)m->nth * 64;
         total = m->off_out2 + (size_t)groups * 192;
+    }
+    m->off_unif4 = m->off_out4 = 0;
+    if (R <= 4096) {   /* E60: layer matrices can get wide inputs; 4 rows per group (as qpu_part_bytes) */
+        m->off_unif4 = (total + 63) & ~(size_t)63;
+        m->off_out4 = m->off_unif4 + (size_t)m->nth * 64;
+        total = m->off_out4 + (size_t)groups * 256;
     }
     if (!gbuf_alloc(&m->g, total)) return 0;
     for (int r = 0; r < R; r++)        /* a non-finite scale: this part stays on the ARM */
@@ -272,6 +281,13 @@ static int qpu_upload_part_n(const qmat_t **ws, int n, int r0, int R) {
             v2[3] = m->g.bus + (uint32_t)m->off_out2 + q * 192u;
             v2[4] = m->nth * 192u;
             memcpy((uint32_t *)(m->g.arm + m->off_unif2) + q * 16, v2, sizeof v2);
+        }
+        if (m->off_unif4) {   /* the two-range raw kernel: 4 rows per group */
+            uint32_t v4[16];
+            memcpy(v4, v, sizeof v4);
+            v4[3] = m->g.bus + (uint32_t)m->off_out4 + q * 256u;
+            v4[4] = m->nth * 256u;
+            memcpy((uint32_t *)(m->g.arm + m->off_unif4) + q * 16, v4, sizeof v4);
         }
         v[3] = m->g.bus + (uint32_t)m->off_am + q * 192u;   /* argmax kernel: 3 rows per QPU */
         v[11] = (uint32_t)q * 16; v[12] = (uint32_t)m->nth * 16;
@@ -331,11 +347,16 @@ typedef void (*qpu_rows_fn)(float *, const qmat_t *, int, int, const int8_t *, c
 /* The x stream for one input (E52): the exponent base of the xd values, then per block 32 x values,
  * 128 * sum(x), and xd as m_x << 21 | exponent offset (m_x its 11-bit integer). 0 if an xd is outside
  * the kernel's domain (negative, not of fp16 precision, subnormal, inf, NaN, or an offset > 255). */
-static int qpu_put_x_range(const int8_t *xq, const float *xd, int nb, int lo, int hi);
-static int qpu_put_x(const int8_t *xq, const float *xd, int nb) { return qpu_put_x_range(xq, xd, nb, 0, 255); }
+static int qpu_put_x_ranges(const int8_t *xq, const float *xd, int nb, int lo, int hi, int lo2, int hi2);
+static int qpu_put_x(const int8_t *xq, const float *xd, int nb) { return qpu_put_x_ranges(xq, xd, nb, 0, 255, 1, 0); }
+static int qpu_put_x_range(const int8_t *xq, const float *xd, int nb, int lo, int hi) {
+    return qpu_put_x_ranges(xq, xd, nb, lo, hi, 1, 0);
+}
 /* E60: only the blocks whose exponent offset er is in [lo, hi] (the others' X word 0: no term, no
  * shift), with the base raised by lo: the part of the exact sum in that range. */
-static int qpu_put_x_range(const int8_t *xq, const float *xd, int nb, int lo, int hi) {
+/* E60 (two-range raw kernel): also the blocks in [lo2, hi2] (empty if lo2 > hi2), relative to lo2 and
+ * marked by bit 8 of the X word: they go to the kernel's second sum. */
+static int qpu_put_x_ranges(const int8_t *xq, const float *xd, int nb, int lo, int hi, int lo2, int hi2) {
     uint32_t xs[64 * 34 + 1];
     int ex[64], mx[64], bx = 1 << 30;
     if (nb > 64) return 0;
@@ -354,12 +375,13 @@ static int qpu_put_x_range(const int8_t *xq, const float *xd, int nb, int lo, in
     for (int b = 0; b < nb; b++) {
         int er = mx[b] ? ex[b] - bx : 0;
         if (er > 255) return 0;
-        int in = mx[b] && er >= lo && er <= hi;
+        int in = mx[b] && er >= lo && er <= hi, in2 = mx[b] && er >= lo2 && er <= hi2;
         int32_t sum = 0;
         uint32_t *o = xs + 1 + b * 34;
         for (int i = 0; i < 32; i++) { int32_t v = xq[b * 32 + i]; o[i] = (uint32_t)v; sum += v; }
         o[32] = (uint32_t)(128 * sum);
-        o[33] = in ? (uint32_t)mx[b] << 21 | (uint32_t)(er - lo) : 0;
+        o[33] = in ? (uint32_t)mx[b] << 21 | (uint32_t)(er - lo)
+                   : in2 ? (uint32_t)mx[b] << 21 | 1u << 8 | (uint32_t)(er - lo2) : 0;
     }
     memcpy(qpu_x.arm, xs, ((size_t)nb * 34 + 1) * 4);
     __sync_synchronize();
@@ -554,24 +576,34 @@ static int qpu_matvec_wide(float *y, const qmat_t *W, qpu_mat_t *m0, const int8_
     double trun = 0, tread = 0;
     uint8_t *done = calloc((size_t)R, 1);   /* rows the ARM computed (its share, and parts not uploaded) */
     int covered = 0;
-    for (int k = 0; k < nr; k++) {
-        if (!qpu_put_x_range(xq, xd, nb, lo[k], lo[k] + w)) { free(done); return 0; }
+    static int one = -1;   /* Q3QPU_RAW1=1: one range per pass (the first E60 form, for comparison) */
+    if (one < 0) { const char *e = getenv("Q3QPU_RAW1"); one = e && *e == '1'; }
+    int two = !one;
+    for (qpu_mat_t *m = m0; m < qpu_mats + qpu_nmats && m->p == W->p; m++) if (!m->off_unif4) two = 0;
+    for (int k = 0; k < nr; k += two ? 2 : 1) {
+        int pair = two && k + 1 < nr;   /* ranges k and k + 1 in one pass: the second sum holds k + 1 */
+        if (!(pair ? qpu_put_x_ranges(xq, xd, nb, lo[k], lo[k] + w, lo[k + 1], lo[k + 1] + w)
+                   : qpu_put_x_range(xq, xd, nb, lo[k], lo[k] + w))) { free(done); return 0; }
         covered = 0;
         for (qpu_mat_t *m = m0; m < qpu_mats + qpu_nmats && m->p == W->p && m->r0 == covered; m++) {
             double t1 = qpu_now();
-            int gq = qpu_split(m, m->off_unif);
-            qpu_start_n(m, qpu_code_raw.bus, m->off_unif, m->nth);
+            size_t uo = pair ? m->off_unif4 : m->off_unif;
+            int gq = qpu_split(m, uo);
+            qpu_start_n(m, pair ? qpu_code_raw2.bus : qpu_code_raw.bus, uo, m->nth);
             if (k == 0 && gq * 16 < m->rows) {   /* the ARM's share while the QPUs run, once */
                 arm_rows(y + m->r0 + gq * 16, W, m->r0 + gq * 16, m->r0 + m->rows, xq, xd);
                 memset(done + m->r0 + gq * 16, 1, (size_t)(m->rows - gq * 16));
             }
             qpu_wait_n(m->nth);
             double t2 = qpu_now();
-            const uint32_t *o = (const uint32_t *)(m->g.arm + m->off_out);
-            for (int g = 0; g < gq; g++) {
-                uint32_t *dst = qpu_wide_buf + ((size_t)k * R + m->r0 + g * 16) * 2;
-                for (int l = 0; l < 16; l++) { dst[2 * l] = o[g * 32 + l]; dst[2 * l + 1] = o[g * 32 + 16 + l]; }
-            }
+            int rpg = pair ? 64 : 32;           /* words per group: 2 or 4 rows of 16 */
+            const uint32_t *o = (const uint32_t *)(m->g.arm + (pair ? m->off_out4 : m->off_out));
+            for (int g = 0; g < gq; g++)
+                for (int j = 0; j <= pair; j++) {
+                    uint32_t *dst = qpu_wide_buf + ((size_t)(k + j) * R + m->r0 + g * 16) * 2;
+                    const uint32_t *src = o + g * rpg + j * 32;
+                    for (int l = 0; l < 16; l++) { dst[2 * l] = src[l]; dst[2 * l + 1] = src[16 + l]; }
+                }
             trun += t2 - t1; tread += qpu_now() - t2;
             covered += m->rows;
             qpu_wide_runs++;
@@ -836,6 +868,7 @@ static size_t qpu_part_bytes(int R, int K) {
     o += (size_t)R * (nb + 1) * 4 + (size_t)groups * 128 + (size_t)nth * 64 * 3 + (size_t)nth * 192 + (size_t)QPU_N * 64;
     o += (size_t)groups * 4;
     if (qpu_up_two) o = ((o + 63) & ~(size_t)63) + (size_t)nth * 64 + (size_t)groups * 192;
+    if (R <= 4096) o = ((o + 63) & ~(size_t)63) + (size_t)nth * 64 + (size_t)groups * 256;   /* E60 */
     return (o + 4095) & ~(size_t)4095;
 }
 

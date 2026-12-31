@@ -556,7 +556,7 @@ def emit_fmul_short(o, A, B, OUT, FLAG, t):
     o.mov(FLAG, RF)
 
 
-def emit_e52_block(o, F, X, S, accL, accH, dmax, t):
+def emit_e52_block(o, F, X, S, accL, accH, dmax, t, split=None):
     """E52: add one block's exact term to a 64-bit two's-complement row sum.
     F = m_f << 21 | sign_f << 20 | ef << 12 (the scale's 11-bit integer and exponent offset),
     X = m_x << 21 | ex (xd's 11-bit integer and exponent offset; xd >= 0), S = the block integer
@@ -600,6 +600,18 @@ def emit_e52_block(o, F, X, S, accL, accH, dmax, t):
     o.test(sn, 0)
     o.mov(lo, x, cond='zc')
     o.mov(hi, y, cond='zc')
+    if split is not None:                  # E60: bit 8 of X puts the term in the second sum
+        acc2L, acc2H = split
+        o('shr', mf, X, 8)
+        o('band', mf, mf, 1)
+        o('isub', mx, 0, mf)               # all ones: the second sum
+        o('band', A, lo, mx)
+        o('band', B, hi, mx)
+        o('bxor', lo, lo, A)               # what is left for the first sum (0 or the term)
+        o('bxor', hi, hi, B)
+        o('iadd', acc2L, acc2L, A, sf=True)
+        o('iadd', acc2H, acc2H, B)
+        o('iadd', acc2H, acc2H, 1, cond='cs')
     o('iadd', accL, accL, lo, sf=True)     # the row sum += term (64 bits)
     o('iadd', accH, accH, hi)
     o('iadd', accH, accH, 1, cond='cs')

@@ -70,9 +70,28 @@ From the difference of two runs (31-symbol prompt + 16 and + 80: 64 decode steps
 The QPU run is about 0.8 ms per million body weights at Q8 (~1.3 GB/s). This is the number that scales
 with a bigger body.
 
+## One pass for two ranges (`Q3QPU_CODE_RAW2`)
+
+The second raw run read `down_proj` again. `fused(raw=2)` (218 instructions) keeps two 64-bit sums;
+bit 8 of a block's X word sends its term to the second (a mask and two 64-bit adds, about 10
+instructions a block), and each group writes 4 rows. `qpu_matvec_wide` takes ranges in pairs (more
+than two: further passes). Every part of at most 4,096 rows gets the 4-row output area (113.1 MB in GPU
+memory instead of 111.0). `Q3QPU_RAW1=1` restores one range per pass, for comparison.
+
+Back to back on the Pi (same binary, `Q3QPU_RAW1` 1 then 0):
+
+| Run | two passes | one pass | symbols |
+| --- | --- | --- | --- |
+| 31-symbol prompt + 64, decode | 7.15 sym/s | **7.32** | identical |
+| same, prompt | 11.5 sym/s | **11.9** | |
+| 5 prompts × 180, decode | 5.20 sym/s | **5.29** | identical (and to the pre-E60 build) |
+| QPU run time (5 × 180) | 84.5 s | 80.9 s | |
+
+`Q3QPU_WIDECHECK=1` (prompt + 16): 105 wide inputs in 105 passes, every row identical to the ARM.
+Over the whole of E60: 6.75 → 7.32 sym/s at short context, 4.98 → 5.29 over 5 × 180.
+
 ## Next (exact)
 
 1. ~~Profile one step again~~: done (above).
-2. One raw run per wide input instead of two: a kernel that also returns the rounding-free sum of the
-   upper range in a second 64-bit register (two accumulators, one pass over the weights).
+2. ~~One raw run per wide input instead of two~~: done (above).
 3. Attention on the ARM for long Morse contexts (the exact levers left there are few, E59).
