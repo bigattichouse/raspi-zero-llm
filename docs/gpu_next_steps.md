@@ -162,6 +162,15 @@ Original text: the exact sum is closer to the real model, most of all in the tai
   - Deferred, also exact: clocks (`sdram_freq`, `core_freq`, `v3d_freq`; heat), the SD bus overclock (load time), the cut-down firmware (memory, not speed), a second Pi Zero (tensor parallel).
 - The inspirations, with sources, are gathered in [`inspirations.md`](inspirations.md).
 
+## E60 (2026-12-30): exact by default, wide inputs exact on the QPUs
+
+- `--cull` defaults to 0 for every model (lossy options opt-in).
+- Wide inputs: raw kernels return exact 64-bit row sums per exponent range (`Q3QPU_CODE_RAW`, one range a
+  pass; `Q3QPU_CODE_RAW2`, two ranges a pass with two sums); the ARM adds them in 128 bits and rounds once.
+  No rows redone on the ARM; checked bit for bit (`Q3QPU_WIDECHECK=1`). Gemma never has wide inputs (speed
+  unchanged, 4.47 tok/s, tokens identical); Qwen3 and MiniCPM do. Details: `experiments/e60/README.md`.
+- **Exact speed on the Zero is considered done** (see the status in `next_experiments.md`); no clock changes.
+
 ## Levers left (as of 2026-12-29, at 3.30 tok/s exact; see E51 above for what changed)
 
 Exact (tokens identical):

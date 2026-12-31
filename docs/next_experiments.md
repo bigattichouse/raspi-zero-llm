@@ -216,6 +216,22 @@ The VideoCore IV's 12 QPUs are idle on a headless Zero. Details and resume notes
 | E50e | The scale step on the QPUs too: IEEE fp32 multiply and add (round to nearest even) from integer operations, fused into the matrix kernel | **Bit-identical** on random and real Gemma matrices with real scales; 2048x640 in **1.46 ms** (ARM about 7 ms); the loop must stay under the QPU instruction cache (about 512 instructions). Estimate: about 0.33 s per token, **about 3 tok/s exact** |
 | E50f | The fused kernel in q3pi (`-DQ3_QPU`, `pi/q3qpu.h`): CMA memory through vcsm-cma, V3D launch, flagged rows on the ARM | **Tokens identical** to the ARM build; with `cma=320M` the whole model on the QPUs: **2.74 tok/s exact against 0.63 (4.35x)**, 139 of 139 tokens identical on 5 prompts. (gpu_mem=368 made the Pi unbootable; CMA replaced it) |
 
+## Status at 2026-12-30 (after E61)
+
+- **Exact speed on the Pi Zero is effectively done.** Gemma 3 270M: GPU build **4.47 tok/s** decode, 11 tok/s
+  prompts; CPU build 0.65 tok/s; output identical to the x86 reference built without FMA. The GPU kernel is at
+  about 80 % of the streaming ceiling (E54); what is left exact is worth 5–10 % or needs a second Zero. Clock
+  changes are ruled out (the owner's decision).
+- **E60:** `q3pi` is exact by default (`--cull` opt-in); wide inputs (activation scales spreading past the
+  kernel's 64-bit window) are exact on the QPUs by exponent ranges (`experiments/e60`).
+- **E61:** the Morse model (morsel G2, E59–E60) moved to `../morsel/pi_zero`; its engine work stays. Wide inputs
+  are measured in the token models: Qwen3-0.6B (spread up to 15), Qwen3-1.7B (17), MiniCPM5-2B (16); Gemma
+  never (10).
+- **Open:** lossy options after the exact ones (`docs/lossy_options.md`: culling measured; 4-bit and E49a
+  Qwen3-0.6B at ~5 bits not run), E47a / E49b (Qwen3-0.6B streamed, exact but slow), the Pi 3B and Pi 400
+  measurements (no boards), and two Zeros (no second board).
+- **The how-to** for running a model on a Pi Zero is the `README.md`, with details in `steps/`.
+
 ## Order of work
 
 1. E24a, E24b, E24c, E24d: the tiny tests (done).
