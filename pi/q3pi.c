@@ -1402,6 +1402,8 @@ int main(int argc, char **argv) {
 #ifdef Q3_QPU
     fprintf(stderr, ", QPU calls %ld, rows redone on the ARM %ld; QPU time: x %.1f s, run %.1f s, read-back %.1f s",
             qpu_calls, qpu_flagged, qpu_t_prep, qpu_t_run, qpu_t_read);
+    if (qpu_wide) fprintf(stderr, ", wide inputs %ld (%ld raw runs%s)", qpu_wide, qpu_wide_runs,
+                          qpu_wide_check ? (qpu_wide_bad ? ", CHECK FAILED" : ", checked: identical") : "");
 #endif
     fprintf(stderr, "\n");
     return 0;

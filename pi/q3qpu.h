@@ -33,18 +33,19 @@ typedef struct {
     gbuf_t g;                     /* weights | scales | out | uniforms | done rows */
     size_t off_f, off_out, off_unif, off_done, off_unif_am, off_am, off_unif_gl, off_list;   /* _am: argmax; _gl: group list */
     int has2;                     /* E54: also the 2-position kernel's uniforms and output */
+    int efmax;                    /* E60: the largest scale exponent offset in this part (er in F) */
     size_t off_unif2, off_out2;
     uint32_t run;
 } qpu_mat_t;
 
 static int qpu_mb = -1, qpu_memfd = -1, qpu_cma = -1;
 static volatile uint32_t *qpu_v3d;
-static gbuf_t qpu_code, qpu_code_am, qpu_code_gl, qpu_code_glam, qpu_code_p2, qpu_x;
+static gbuf_t qpu_code, qpu_code_am, qpu_code_gl, qpu_code_glam, qpu_code_p2, qpu_code_raw, qpu_x;
 static int qpu_up_two;            /* E54: parts uploaded now get the 2-position kernel's areas */
 static qpu_mat_t qpu_mats[512];
 static int qpu_nmats;
 static size_t qpu_bytes;
-static long qpu_calls, qpu_flagged, qpu_retries;
+static long qpu_calls, qpu_flagged, qpu_retries, qpu_wide, qpu_wide_runs, qpu_wide_bad;
 static double qpu_t_prep, qpu_t_run, qpu_t_read;   /* seconds: x stream, QPUs, read-back */
 static double qpu_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 
@@ -166,7 +167,7 @@ static int qpu_init(int kmax) {
     qpu_v3d[0xe30 / 4] = 0xffffffffu;     /* DBQITC */
     if (!gbuf_alloc(&qpu_code, sizeof Q3QPU_CODE) || !gbuf_alloc(&qpu_code_am, sizeof Q3QPU_CODE_ARGMAX) ||
         !gbuf_alloc(&qpu_code_gl, sizeof Q3QPU_CODE_GLIST) || !gbuf_alloc(&qpu_code_glam, sizeof Q3QPU_CODE_GLAM) ||
-        !gbuf_alloc(&qpu_code_p2, sizeof Q3QPU_CODE_P2) || !gbuf_alloc(&qpu_x, ((size_t)(kmax / 32) * 68 + 2) * 4)) {
+        !gbuf_alloc(&qpu_code_p2, sizeof Q3QPU_CODE_P2) || !gbuf_alloc(&qpu_code_raw, sizeof Q3QPU_CODE_RAW) || !gbuf_alloc(&qpu_x, ((size_t)(kmax / 32) * 68 + 2) * 4)) {
         fprintf(stderr, "q3qpu: no GPU memory for the kernel\n");
         return 0;
     }
@@ -175,6 +176,7 @@ static int qpu_init(int kmax) {
     memcpy(qpu_code_gl.arm, Q3QPU_CODE_GLIST, sizeof Q3QPU_CODE_GLIST);
     memcpy(qpu_code_glam.arm, Q3QPU_CODE_GLAM, sizeof Q3QPU_CODE_GLAM);
     memcpy(qpu_code_p2.arm, Q3QPU_CODE_P2, sizeof Q3QPU_CODE_P2);
+    memcpy(qpu_code_raw.arm, Q3QPU_CODE_RAW, sizeof Q3QPU_CODE_RAW);
     return 1;
 }
 
@@ -210,6 +212,7 @@ static int qpu_upload_part_n(const qmat_t **ws, int n, int r0, int R) {
     m->off_list = m->off_unif_gl + (size_t)QPU_N * 64;
     size_t total = m->off_list + (size_t)groups * 4;
     m->has2 = qpu_up_two;
+    m->efmax = 0;
     if (m->has2) {
         m->off_unif2 = (total + 63) & ~(size_t)63;
         m->off_out2 = m->off_unif2 + (size_t)m->nth * 64;
@@ -239,6 +242,7 @@ static int qpu_upload_part_n(const qmat_t **ws, int n, int r0, int R) {
                 uint16_t h;
                 memcpy(&h, row + b * 34, 2);
                 int ef, mf = f16_split(h, &ef), er = mf ? ef - br : 0;   /* er <= 29 for fp16 */
+                if (er > m->efmax) m->efmax = er;
                 fst[b * 16 + l] = (uint32_t)mf << 21 | (uint32_t)(h >> 15) << 20 | (uint32_t)er << 12;
                 for (int k = 0; k < 8; k++) {
                     uint32_t w;
@@ -327,7 +331,11 @@ typedef void (*qpu_rows_fn)(float *, const qmat_t *, int, int, const int8_t *, c
 /* The x stream for one input (E52): the exponent base of the xd values, then per block 32 x values,
  * 128 * sum(x), and xd as m_x << 21 | exponent offset (m_x its 11-bit integer). 0 if an xd is outside
  * the kernel's domain (negative, not of fp16 precision, subnormal, inf, NaN, or an offset > 255). */
-static int qpu_put_x(const int8_t *xq, const float *xd, int nb) {
+static int qpu_put_x_range(const int8_t *xq, const float *xd, int nb, int lo, int hi);
+static int qpu_put_x(const int8_t *xq, const float *xd, int nb) { return qpu_put_x_range(xq, xd, nb, 0, 255); }
+/* E60: only the blocks whose exponent offset er is in [lo, hi] (the others' X word 0: no term, no
+ * shift), with the base raised by lo: the part of the exact sum in that range. */
+static int qpu_put_x_range(const int8_t *xq, const float *xd, int nb, int lo, int hi) {
     uint32_t xs[64 * 34 + 1];
     int ex[64], mx[64], bx = 1 << 30;
     if (nb > 64) return 0;
@@ -342,15 +350,16 @@ static int qpu_put_x(const int8_t *xq, const float *xd, int nb) {
         if (ex[b] < bx) bx = ex[b];
     }
     if (bx == 1 << 30) bx = 0;
-    xs[0] = (uint32_t)bx;
+    xs[0] = (uint32_t)(bx + lo);
     for (int b = 0; b < nb; b++) {
         int er = mx[b] ? ex[b] - bx : 0;
         if (er > 255) return 0;
+        int in = mx[b] && er >= lo && er <= hi;
         int32_t sum = 0;
         uint32_t *o = xs + 1 + b * 34;
         for (int i = 0; i < 32; i++) { int32_t v = xq[b * 32 + i]; o[i] = (uint32_t)v; sum += v; }
         o[32] = (uint32_t)(128 * sum);
-        o[33] = (uint32_t)mx[b] << 21 | (uint32_t)er;
+        o[33] = in ? (uint32_t)mx[b] << 21 | (uint32_t)(er - lo) : 0;
     }
     memcpy(qpu_x.arm, xs, ((size_t)nb * 34 + 1) * 4);
     __sync_synchronize();
@@ -484,10 +493,127 @@ static int qpu_matvec_stack(float *y, const qmat_t *W, qpu_mat_t *m, const int8_
     return 1;
 }
 
+/* E60: a wide input (morsel G2's down_proj: scales spread up to 23 octaves), exact on the QPUs. The
+ * kernel's 64-bit sum holds terms shifted by at most 15, so the blocks are split into exponent ranges
+ * of width 15 - efmax (the matrix's largest scale offset); the raw kernel runs once per range (the
+ * other blocks' X word 0) and returns each row's exact 64-bit sum; the ARM adds them, aligned, in 128
+ * bits and rounds once (round_f128): the same value as matvec_rows. A row whose range sum is not exact
+ * (high word 0x7fffffff) is computed on the ARM. Returns 0 if the input does not need it or does not fit
+ * (the caller then takes the usual path). */
+#define QPU_WIDE_MAX 4
+static uint32_t *qpu_wide_buf;
+static int qpu_wide_cap, qpu_wide_check = -1;
+static inline void qpu_add_shifted(uint64_t *lo, int64_t *hi, int64_t t, int d) {   /* += t * 2^d, 0 <= d <= 63 */
+    uint64_t tl = (uint64_t)t << d;
+    int64_t th = d ? t >> (64 - d) : (t < 0 ? -1 : 0);
+    uint64_t nl = *lo + tl;
+    *hi += th + (nl < tl);
+    *lo = nl;
+}
+/* The blocks' exponent offsets er (-1: xd = 0) as qpu_put_x forms them (its domain checks follow), the
+ * base bx and the range width w. Returns the largest offset, or -1 if the input fits one run. */
+static int qpu_wide_plan(const qmat_t *W, const qpu_mat_t *m0, const float *xd, int *er, int *bx, int *w) {
+    int nb = W->cols / 32, efmax = 0;
+    *bx = 1 << 30;
+    if (nb > 64 || !W->br) return -1;
+    for (const qpu_mat_t *m = m0; m < qpu_mats + qpu_nmats && m->p == W->p; m++) if (m->efmax > efmax) efmax = m->efmax;
+    *w = 15 - efmax;
+    if (*w < 0) return -1;
+    for (int b = 0; b < nb; b++) {
+        uint32_t d;
+        memcpy(&d, &xd[b], 4);
+        er[b] = -1;
+        if (!d) continue;
+        er[b] = (int)((d >> 23) & 255) - 137;
+        if (er[b] < *bx) *bx = er[b];
+    }
+    if (*bx == 1 << 30) return -1;
+    int emax = 0;
+    for (int b = 0; b < nb; b++) if (er[b] != -1) { er[b] -= *bx; if (er[b] > emax) emax = er[b]; }
+    return emax <= *w ? -1 : emax;     /* fits one run: the usual kernel */
+}
+static int qpu_matvec_wide(float *y, const qmat_t *W, qpu_mat_t *m0, const int8_t *xq, const float *xd, qpu_rows_fn arm_rows) {
+    int nb = W->cols / 32, er[64], bx, w, emax = qpu_wide_plan(W, m0, xd, er, &bx, &w);
+    if (emax < 0) return 0;
+    int lo[QPU_WIDE_MAX], nr = 0;
+    for (int next = 0; next <= emax;) {   /* greedy: each range starts at the smallest offset left */
+        int first = 1 << 30;
+        for (int b = 0; b < nb; b++) if (er[b] >= next && er[b] < first) first = er[b];
+        if (first == 1 << 30) break;
+        if (nr == QPU_WIDE_MAX) return 0;
+        lo[nr++] = first;
+        next = first + w + 1;
+    }
+    if (lo[nr - 1] - lo[0] > 63) return 0;
+    int R = W->rows;
+    if (qpu_wide_cap < R * 2 * nr) {
+        free(qpu_wide_buf);
+        qpu_wide_buf = malloc((size_t)R * 2 * QPU_WIDE_MAX * 4);
+        qpu_wide_cap = R * 2 * QPU_WIDE_MAX;
+    }
+    double trun = 0, tread = 0;
+    uint8_t *done = calloc((size_t)R, 1);   /* rows the ARM computed (its share, and parts not uploaded) */
+    int covered = 0;
+    for (int k = 0; k < nr; k++) {
+        if (!qpu_put_x_range(xq, xd, nb, lo[k], lo[k] + w)) { free(done); return 0; }
+        covered = 0;
+        for (qpu_mat_t *m = m0; m < qpu_mats + qpu_nmats && m->p == W->p && m->r0 == covered; m++) {
+            double t1 = qpu_now();
+            int gq = qpu_split(m, m->off_unif);
+            qpu_start_n(m, qpu_code_raw.bus, m->off_unif, m->nth);
+            if (k == 0 && gq * 16 < m->rows) {   /* the ARM's share while the QPUs run, once */
+                arm_rows(y + m->r0 + gq * 16, W, m->r0 + gq * 16, m->r0 + m->rows, xq, xd);
+                memset(done + m->r0 + gq * 16, 1, (size_t)(m->rows - gq * 16));
+            }
+            qpu_wait_n(m->nth);
+            double t2 = qpu_now();
+            const uint32_t *o = (const uint32_t *)(m->g.arm + m->off_out);
+            for (int g = 0; g < gq; g++) {
+                uint32_t *dst = qpu_wide_buf + ((size_t)k * R + m->r0 + g * 16) * 2;
+                for (int l = 0; l < 16; l++) { dst[2 * l] = o[g * 32 + l]; dst[2 * l + 1] = o[g * 32 + 16 + l]; }
+            }
+            trun += t2 - t1; tread += qpu_now() - t2;
+            covered += m->rows;
+            qpu_wide_runs++;
+        }
+    }
+    double t3 = qpu_now();
+    for (int r = 0; r < covered; r++) {
+        if (done[r]) continue;
+        uint64_t sl = 0;
+        int64_t sh = 0;
+        int ok = 1;
+        for (int k = 0; k < nr && ok; k++) {
+            const uint32_t *a = qpu_wide_buf + ((size_t)k * R + r) * 2;
+            if (a[1] == 0x7fffffffu) { ok = 0; break; }
+            qpu_add_shifted(&sl, &sh, (int64_t)((uint64_t)a[1] << 32 | a[0]), lo[k] - lo[0]);
+        }
+        if (ok) y[r] = round_f128(sl, sh, W->br[r] + bx + lo[0]);
+        else { arm_rows(y + r, W, r, r + 1, xq, xd); qpu_flagged++; }
+    }
+    free(done);
+    if (covered < R) arm_rows(y + covered, W, covered, R, xq, xd);   /* rows not in GPU memory */
+    if (qpu_wide_check < 0) { const char *e = getenv("Q3QPU_WIDECHECK"); qpu_wide_check = e && *e == '1'; }
+    if (qpu_wide_check) {   /* test: every row against the ARM, bit for bit */
+        float *ref = malloc((size_t)R * 4);
+        arm_rows(ref, W, 0, R, xq, xd);
+        int bad = 0;
+        for (int r = 0; r < R; r++) if (f2u(ref[r]) != f2u(y[r])) bad++;
+        if (bad) fprintf(stderr, "q3qpu: wide check: %d of %d rows differ (%d ranges, spread %d, w %d)\n", bad, R, nr, emax, w);
+        qpu_wide_bad += bad;
+        free(ref);
+    }
+    qpu_t_run += trun; qpu_t_read += tread + (qpu_now() - t3);
+    qpu_wide++;
+    qpu_calls++;
+    return 1;
+}
+
 static int qpu_matvec(float *y, const qmat_t *W, const int8_t *xq, const float *xd, qpu_rows_fn arm_rows) {
     qpu_mat_t *m = qpu_find(W);
     if (!m) return 0;
     if (m->nmem > 1) return qpu_matvec_stack(y, W, m, xq, xd, arm_rows);
+    if (qpu_matvec_wide(y, W, m, xq, xd, arm_rows)) return 1;
     double ta = qpu_now();
     if (!qpu_put_x(xq, xd, m->cols / 32)) return 0;
     double tb = qpu_now(), trun = 0, tread = 0;
@@ -565,6 +691,11 @@ static int qpu_matvec2(float *Y, const qmat_t *W, const int8_t *xq, const float 
         return 1;
     }
     if (m->rows != rows) return 0;   /* (layer matrices are one part) */
+    {   /* E60: a wide input: each vector on its own (the wide one through the exponent ranges) */
+        int er[64], bx, w;
+        if (qpu_wide_plan(W, m, xd, er, &bx, &w) >= 0 || qpu_wide_plan(W, m, xd + nb, er, &bx, &w) >= 0)
+            return qpu_matvec(Y, W, xq, xd, arm_rows) && qpu_matvec(Y + rows, W, xq + K, xd + nb, arm_rows);
+    }
     double ta = qpu_now();
     if (!qpu_put_x2(xq, xd, nb)) return 0;
     double t1 = qpu_now();

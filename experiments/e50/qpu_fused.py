@@ -33,7 +33,7 @@ INFLIGHT = int(os.environ.get("E50_INFLIGHT", 4))   # weight requests in flight 
 
 
 @qpu
-def fused(asm, argmax=False, glist=False, npos=1):
+def fused(asm, argmax=False, glist=False, npos=1, raw=False):
     """argmax=True (for the LM head): no per-row output; each lane keeps its best logit and row
     (ties: the first, as q3pi's `>` loop), and each QPU writes 3 rows at the end: best keys, best rows,
     the OR of every row's flags. Two more uniforms: this QPU's first row (q * 16), rows per step (nth * 16).
@@ -47,8 +47,13 @@ def fused(asm, argmax=False, glist=False, npos=1):
     ra31 holds the list word (it is not a constant register any more).
     npos=2 (E54, prompt tokens, normal mode only): two input vectors per pass, each weight read once;
     the x stream holds the two vectors' values interleaved; each group writes 3 rows (y of the first
-    vector, of the second, the flags)."""
+    vector, of the second, the flags).
+    raw=True (E60, normal mode only): no rounding; each group writes the rows' exact 64-bit sums
+    (low words, then high words), the high word 0x7fffffff if a term was shifted by more than 15 (a
+    valid sum is below 2^62). The host adds the sums of the exponent ranges of a wide input and
+    rounds once."""
     assert npos == 1 or not (argmax or glist)
+    assert not raw or (npos == 1 and not argmax and not glist and E52)
     two = npos == 2
     consts = load_consts(globals(), [ra0, ra23, ra24, ra30],
                          [rb0, rb5, rb6, rb7, rb8, rb9, rb23, rb24, rb30])
@@ -228,7 +233,12 @@ def fused(asm, argmax=False, glist=False, npos=1):
         o.begin(pool=[r for r in fm + fa if r.name not in ('r1', 'r2')])
         if two:
             o.mov(ra10, ra28)                          # the offsets' maximum, for the second sum too
-        emit_e52_round(o, rb27, ra27, ra28, rb25, ra29, fm)   # -> rb27: fp32 bits, ra28: flags
+        if raw:
+            o('shr', fm[0], ra28, 4)                   # an offset >= 16: not exact in 64 bits
+            o.test(fm[0], 0)
+            o.mov(ra27, 0x7fffffff, cond='zc')
+        else:
+            emit_e52_round(o, rb27, ra27, ra28, rb25, ra29, fm)   # -> rb27: fp32 bits, ra28: flags
         if two:
             emit_e52_round(o, rb28, rb29, ra10, rb25, ra26, fm)
             o('bor', ra28, ra28, ra10)
@@ -289,7 +299,7 @@ def fused(asm, argmax=False, glist=False, npos=1):
         mov(vpm, rb27)
         if two:
             mov(vpm, rb28)
-        mov(vpm, ra28)
+        mov(vpm, ra27 if raw else ra28)
         setup_dma_store(nrows=3 if two else 2)
         start_dma_store(rb10 if glist else ra3)
         wait_dma_store()

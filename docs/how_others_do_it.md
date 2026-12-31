@@ -131,6 +131,18 @@ For this project: split every matrix's rows across **two Pi Zeros**, each stream
 
 Ulrich Kulisch (Karlsruhe, from the 1970s; *Computer Arithmetic and Validity*, 2008) proposed computing dot products exactly: every product added without rounding into a fixed-point "long accumulator" wide enough for the whole exponent range, and one rounding at the end. Later work calls these superaccumulators. E52 uses this idea for q3pi's row sums. Because the Q8_0 scales and q3pi's activation scales have 11-bit significands and the block integers 19 bits, the products are 41-bit integers, and a row's exponents spread so little (at most 14 measured) that an int64 suffices almost always (a 512-bit accumulator covers the rest). The result is correctly rounded, closer to the fp32 model than the per-block float chain, and cheaper on the Pi Zero's GPU (264 instructions instead of 345).
 
+### The Ozaki scheme: exact products in pieces
+
+Katsuhisa Ozaki, Takeshi Ogita, Shin'ichi Oishi and Siegfried Rump ("Error-free transformations of
+matrix multiplication by using fast routines of matrix multiplication and its applications",
+*Numerical Algorithms*, 2012) split each input by exponent into slices short enough that every
+partial product is computed exactly by an ordinary fast routine, then add the pieces. Recent work
+uses the same scheme to get fp64-accurate results from int8 tensor cores. E60 does the same thing on
+a small scale. The Pi Zero's QPU kernel sums exactly only within a 64-bit window, so a wide input
+is cut into exponent ranges that each fit. The QPU sums each range exactly, and the ARM adds the
+range sums in 128 bits and rounds once. We came to it from our own E59 proposal; the Ozaki scheme
+is the established form of the idea.
+
 ### Broadcom: VideoCore IV 3D Architecture Reference Guide
 
 The public reference (VideoCoreIV-AG100-R, 2013) documents the QPU instruction set, the texture units, the VPM and the V3D registers used throughout E50 to E56. Page 21 settles the thread question: two threads per QPU exist "for 3D fragment shader use ... if both the fragment shader programs are marked as threadable", and general-purpose programs submitted through `V3DPRQPC` / `V3DPRQUA` (as py-videocore, GPU_FFT and q3pi do) run single-threaded.
