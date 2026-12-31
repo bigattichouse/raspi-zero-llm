@@ -2,13 +2,15 @@
 
 Gemma 3 270M on a Pi Zero W (1 GHz ARM11, 512 MB), with the small C engine `q3pi` and the Zero's idle GPU.  The goal was to run 270M (about twice the size of other LLMs on raspi zero) at Q8 (twice the Q4 of the others) without sacrificing quality.
 
-| Pi Zero W, Gemma 3 270M | Tokens/s |
+| Pi Zero W, Gemma 3 270M, Q8_0 | Tokens/s |
 |---|---|
 | llama.cpp | 0.25 |
 | `q3pi`, CPU | **0.65** |
 | `q3pi`, CPU + GPU | **4.47** |
 
-Output is exact: the same tokens as the engine on a PC, bit for bit.   You CAN run culled and squeeze more performance at considerable loss.
+Output is exact: the same tokens as the engine on a PC, bit for bit. No culling, no pruning, no sampling
+shortcuts: every weight of the Q8_0 model is used for every token. You CAN run culled (`--cull 0.6`, about
+4.9 tokens/s) and squeeze more performance at a loss; see [HACKS.md](HACKS.md).
 
 - [QUICKSTART.md](QUICKSTART.md): the shortest path.
 - [HACKS.md](HACKS.md): every trick, its gain, its source.

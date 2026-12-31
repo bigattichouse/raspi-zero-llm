@@ -42,7 +42,7 @@ Last update: 2026-12-30 (E60: exact by default; wide inputs exact on the QPUs by
 
 | Trick | Origin | What it does here | Status | Measured effect |
 | --- | --- | --- | --- | --- |
-| General-purpose computing on the GPU | VideoCore IV QPUs (2012); py-videocore / Idein; GPU_FFT (Andrew Holme) | The Pi Zero's 12-core GPU, idle in a headless board, does the whole Q8_0 matrix-vector product (E50) | testing (branch `e50-qpu`, `-DQ3_QPU`) | **Gemma 3 270M at 4.43 tok/s exact (E52, tokens identical to the CPU build) against 0.61 on the ARM11: 7.3x; 4.83 with `--cull 0.6`; prompts 11.1 tok/s.** fp32 sgemm 8.0 GFLOPS against 0.0285 on the ARM (280x); streaming read 1.0–1.5 GB/s |
+| General-purpose computing on the GPU | VideoCore IV QPUs (2012); py-videocore / Idein; GPU_FFT (Andrew Holme) | The Pi Zero's 12-core GPU, idle in a headless board, does the whole Q8_0 matrix-vector product (E50) | on (`q3pi` GPU build, exact by default) | **Gemma 3 270M Q8_0 at 4.47 tok/s exact, no culling (tokens identical to the CPU build) against 0.65 on the ARM11: 6.9x; about 4.9 with opt-in `--cull 0.6`; prompts 11.1 tok/s.** fp32 sgemm 8.0 GFLOPS against 0.0285 on the ARM (280x); streaming read 1.0–1.5 GB/s |
 
 ## Visibility and level of detail (from game engines)
 
