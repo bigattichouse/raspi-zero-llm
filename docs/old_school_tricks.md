@@ -18,7 +18,7 @@ Last update: 2026-12-30 (E60: exact by default; wide inputs exact on the QPUs by
 
 | Trick | Origin | What it does here | Status | Measured effect |
 | --- | --- | --- | --- | --- |
-| Table seed + Newton step | Quake III fast inverse square root (1999) | `1/sqrt(x)` and `1/x` from a small table seed and one Newton–Raphson step | on | At the noise floor on all three models |
+| Table seed + Newton step | Quake III fast inverse square root (1999) | `1/sqrt(x)` and `1/x` from a small table seed and one Newton–Raphson step | on | At the noise floor on all three models; no speed gain on the Pi Zero, where VFP sqrt/divide are faster (E62) |
 | Exponent-bit exp | Schraudolph (1999) | exp built in the float's exponent bits, refined by a short polynomial | on | At the noise floor |
 | Minimax polynomial fit | Lawson's algorithm (1961) | Fits the short polynomials used for 2^f | on | Coefficients in `tools/fit_coeffs.py` |
 | Lookup table + linear interpolation | sine tables in 1980s demos and games | GELU and SiLU | on | At the noise floor once the interpolation is unbiased |

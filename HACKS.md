@@ -10,9 +10,9 @@ tokens) unless marked lossy. Full tables: [docs/tricks_cpu_and_gpu.md](docs/tric
 |---|---|---|
 | Q8_0 weights: 32 int8 values share one fp16 scale; activations quantized the same way | 3.8× smaller than fp32, integer inner loop | block floating point (1970s DSPs, NICAM); llama.cpp / GGML Q8_0 |
 | Memory-mapped model file | instant load (CPU build) | Unix `mmap` |
-| 1/√x and 1/x from a table seed + one Newton step | at the noise floor | Quake III fast inverse square root (1999) |
-| exp from the float's exponent bits + a short polynomial | at the noise floor | Schraudolph (1999); Lawson minimax fit (1961) |
-| GELU by table + unbiased linear interpolation | at the noise floor | sine tables in 1980s games and demos |
+| 1/√x and 1/x from a table seed + one Newton step | no accuracy cost; **no speed gain on the Pi** (VFP is faster: 46 vs 53 cycles, 24 vs 34; either way 0.005 % of a token, [E62](experiments/e62/README.md)). Pays only on chips without hardware sqrt/divide | Quake III fast inverse square root (1999) |
+| exp from the float's exponent bits + a short polynomial | no accuracy cost; speed not measured on the Pi (a small part of a token) | Schraudolph (1999); Lawson minimax fit (1961) |
+| GELU by table + unbiased linear interpolation | no accuracy cost; speed not measured on the Pi (a small part of a token) | sine tables in 1980s games and demos |
 | fp16 → fp32 by bit operations, not a 256 KB table | 1.29× (the table thrashed the 16 KB cache) | classic float bit hacks |
 | Exact row sums: integer terms in a wide accumulator, one rounding | correctly rounded; CPU and GPU agree bit for bit | Kulisch's exact dot product (1970s–80s) |
 | 64-bit sums from 32-bit adds with carry | 3 instructions per 64-bit add on the GPU | multi-word arithmetic (6502 / Z80 `ADC`) |

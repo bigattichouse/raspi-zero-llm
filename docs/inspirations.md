@@ -12,7 +12,7 @@ Last update: 2026-12-30.
 
 | Lever | Source | Used for | Result |
 | --- | --- | --- | --- |
-| Fast inverse square root (table seed + Newton step) | Quake III (1999) | 1/sqrt, 1/x in norms | at the noise floor; on |
+| Fast inverse square root (table seed + Newton step) | Quake III (1999) | 1/sqrt, 1/x in norms | at the noise floor; on; no speed gain on the Pi Zero, the VFP is faster (E62) |
 | Exponent-bit exp | Schraudolph (1999) | softmax | at the noise floor; on |
 | Lookup tables with interpolation | 1980s demo sine tables | GELU, SiLU | at the noise floor; on |
 | Potentially visible sets | Quake (1996) | culling the vocabulary (`--cull`) | lossy: 1.25x CPU; GPU build 4.43 → 4.87 (0.6, 39 of 40 chat answers identical, E58), 5.09 (0.5, 39), 5.41 (0.4, 36), 5.67 tok/s (0.3, 31) |
