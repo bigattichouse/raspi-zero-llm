@@ -1,5 +1,7 @@
 # q3pi: the potato engine
 
+The step-by-step guide is the [README](../README.md) and [steps/](../steps/); this page is the engine's reference notes.
+
 A small portable C99 engine (decode, greedy) built from the measured results of this project: Q8_0 weights memory-mapped, block-32 int8 activations with int32 dot products, the portable "free" math levels (table-seed rsqrt/rcp, register-table exp, unbiased interpolation GELU/SiLU, Taylor sin/cos), and optional LM-head culling with the vocabulary stored in cluster order.
 
 ## Files
@@ -13,9 +15,9 @@ A small portable C99 engine (decode, greedy) built from the measured results of 
 # on the Pi (Raspberry Pi OS 64-bit): sudo apt install build-essential
 gcc -O3 -mcpu=native -fopenmp -o q3pi q3pi.c -lm
 # Pi Zero / Pi 1 (ARMv6): gcc -O3 -mcpu=arm1176jzf-s -mfpu=vfp -mfloat-abi=hard -o q3pi q3pi.c -lm
-./q3pi gemma-3-270m-q8.q3pi --prompts prompts.ids --n 64               # Gemma default: best 60 % of the vocabulary (lossy: 1 of 40 chat answers changed, E58)
-./q3pi gemma-3-270m-q8.q3pi --prompts prompts.ids --n 64 --cull 0      # full LM head: exact output
-./q3pi gemma-3-270m-q8.q3pi --prompts prompts.ids --n 64 --cull 0.3    # best 30 %: faster, 7 of 40 answers change
+./q3pi gemma-3-270m-q8.q3pi --prompts prompts.ids --n 64               # exact (the default: full LM head)
+./q3pi gemma-3-270m-q8.q3pi --prompts prompts.ids --n 64 --cull 0.6    # lossy: best 60 % of the vocabulary, 1 of 40 answers change
+./q3pi gemma-3-270m-q8.q3pi --prompts prompts.ids --n 64 --cull 0.3    # lossy: best 30 %, 7 of 40 answers change
 ```
 
 Decode the output ids with `tools/decode.py` on a machine with the tokenizer.
