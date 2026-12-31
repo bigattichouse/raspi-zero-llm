@@ -120,7 +120,7 @@ model shape (fewer or smaller heads, or a shorter context: a design question for
 ## Next (not done)
 
 1. Profile one step (QPU run, read-back, ARM attention, flagged rows) at short and long context.
-2. Flagged `down_proj` vectors: a wider (96-bit) accumulator for that matrix only, or exclude the
+2. **Done in E60** (exponent ranges, `experiments/e60/`). Flagged `down_proj` vectors: a wider (96-bit) accumulator for that matrix only, or exclude the
    near-zero blocks exactly (a block whose scale is below the row's rounding threshold cannot change
    the rounded sum: needs a proof per row, not a guess).
 3. Attention (measured above: ~0.58 ms per position): the E17/E18 levers (zero overdraw exact-enough; int8 for old

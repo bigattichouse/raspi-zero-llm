@@ -84,12 +84,14 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `pi/flash_sd.sh`: writes a prepared Raspberry Pi OS image to a USB-attached SD card (USB-only, unmounted, typed confirmation, full read-back check). `pi/README.md`: Pi Zero USB Ethernet gadget setup (cloud-init, fixed MACs, host in NetworkManager shared mode).
 - `data/chat40.txt`, `data/chat40.ids`: 40 more Gemma chat prompts for answer-change counts (culling sweep, E48).
 - E50 (branch `e50-qpu`, `experiments/e50/`): the Pi Zero's VideoCore IV QPUs for compute. py-videocore sgemm 8.0 GFLOPS (ARM11 numpy 0.0285); `qpu_bw.py` streaming read 1.0-1.2 GB/s on 12 QPUs. Notes for resuming the work, including the Pi's GPU configuration.
+- E60 (`experiments/e60/`): wide inputs exact on the Pi Zero's QPUs: a raw kernel (`Q3QPU_CODE_RAW`, the exact 64-bit row sums), run once per exponent range of the input; the ARM adds the ranges in 128 bits and rounds once. Morsel G2: no rows redone on the ARM (774,082 before in 5 × 180 symbols), decode 6.75 → 7.16 sym/s (short context), 4.98 → 5.17 (5 × 180), prompts 10.5 → 11.5; symbols identical. `Q3QPU_WIDECHECK=1` checks every wide call against the ARM.
 - `docs/old_school_tricks.md`: running tally of the old techniques used or tested, with origin, status and measured effect.
 - E49 plan (a larger model on the Pi Zero, with `../Adaptive-Quantization` and `../Codebook-Quantization`); `../Compiled-Model` and `../Codebook-Quantization` credited.
 - `docs/how_others_do_it.md`: Pip3D (3D on an ESP32-S3: band rendering, double buffering, binary angles) and CMSIS-NN (SXTB16/SMLAD) credited; E47 (framebuffer techniques: weight readahead, binary-angle RoPE, ESP32-S3 PIE kernel) in `docs/next_experiments.md`.
 
 ### Changed
 - `q3pi` on ARMv6 (`__ARM_FEATURE_SIMD32` without NEON): SXTB16/SMLAD dot product with two accumulators, PLD 64 bytes ahead in both matrix loops, fp16 block scales from bit operations (the table only for zero, subnormal, inf and nan), and two weight rows per pass in the decode loop. Pi Zero: 0.25 → 0.65 tok/s, tokens identical; 0.81 tok/s with `--cull 0.6` (no answer changed in 45 prompts). Optional VFP RunFast (`-DQ3_RUNFAST`): 2 %, off by default. Other targets unchanged.
+- `q3pi` is exact by default (E60): `--cull` defaults to 0 for every model; culling is opt-in.
 - `q3pi`: LM-head culling defaults to 0.6 for Gemma 3 (no answer changed in 45 prompts) and to the full head for the other models (Qwen3-1.7B changes 2 of 5 answers at 0.6); `--cull 0` is exact. A file without vocabulary clusters always uses the full head.
 - `q3pi`: RoPE inverse frequencies computed once per base instead of on every call (bit-identical values; no measurable speed change on the Zero).
 - The `tanh` factor is now the `gelu` factor. The levels replace the full GELU, so the fp16 table level (the ggml method) can be tested.

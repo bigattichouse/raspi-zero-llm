@@ -18,7 +18,7 @@
  *             [--draft DRAFT.q3pi --k K]
  *   --prompts: token ids, one prompt per line (default: data/prompts.ids)
  *   --cull F : score only the best clusters up to share F of the vocabulary
- *              (default 0.6 for Gemma 3, 0 = all = exact for the others)
+ *              (default 0 = all = exact; lossy, opt-in: docs/lossy_options.md)
  */
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -1245,7 +1245,7 @@ int main(int argc, char **argv) {
     }
     load(argv[1]);
     int cull_given = g_cull >= 0;
-    if (g_cull < 0) g_cull = GEMMA ? 0.6f : 0;
+    if (g_cull < 0) g_cull = 0;   /* exact by default (E60); --cull is opt-in */
     if (NCLU == 0) g_cull = 0;   /* no vocabulary clusters in the file: full LM head */
     math_init();
     state_alloc();
@@ -1402,6 +1402,8 @@ int main(int argc, char **argv) {
 #ifdef Q3_QPU
     fprintf(stderr, ", QPU calls %ld, rows redone on the ARM %ld; QPU time: x %.1f s, run %.1f s, read-back %.1f s",
             qpu_calls, qpu_flagged, qpu_t_prep, qpu_t_run, qpu_t_read);
+    if (qpu_wide) fprintf(stderr, ", wide inputs %ld (%ld raw runs%s)", qpu_wide, qpu_wide_runs,
+                          qpu_wide_check ? (qpu_wide_bad ? ", CHECK FAILED" : ", checked: identical") : "");
 #endif
     fprintf(stderr, "\n");
     return 0;
