@@ -515,7 +515,7 @@ static int qpu_matvec_stack(float *y, const qmat_t *W, qpu_mat_t *m, const int8_
     return 1;
 }
 
-/* E60: a wide input (morsel G2's down_proj: scales spread up to 23 octaves), exact on the QPUs. The
+/* E60: a wide input (scales spread past the kernel's 64-bit window: Qwen3 and MiniCPM up to 17 octaves), exact on the QPUs. The
  * kernel's 64-bit sum holds terms shifted by at most 15, so the blocks are split into exponent ranges
  * of width 15 - efmax (the matrix's largest scale offset); the raw kernel runs once per range (the
  * other blocks' X word 0) and returns each row's exact 64-bit sum; the ARM adds them, aligned, in 128

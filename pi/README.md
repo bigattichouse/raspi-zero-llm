@@ -32,10 +32,9 @@ Decode the output ids with `tools/decode.py` on a machine with the tokenizer.
 - `plan` checks the architecture (Gemma 3, Qwen3, llama-shaped; no mixture of experts, no linear or hybrid
   attention), estimates the file size (within 0.1 % on Gemma 3 270M and Qwen3-0.6B) and the KV cache,
   and compares them with the target: GPU mode puts the weights in the 320 MB CMA pool and the KV cache in
-  the ARM's memory. The speed estimate is a line through two measured models (stock Gemma, morsel G2).
+  the ARM's memory. The speed estimate is a line through two measured models (stock Gemma, and morsel G2: a 107 MB file, logged in `../morsel/pi_zero`).
 - `check` and `deploy` build the x86 engine with `-ffp-contract=off`: then the x86 build computes what the
   Pi computes, and `deploy` can require identical tokens.
-- A morsel (Morse) model: `tools/export_morsel.py` first (E59).
 
 ## Raspberry Pi Zero (v1.1) SD card
 

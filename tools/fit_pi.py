@@ -13,7 +13,6 @@
       Copy the file and the engine to the Pi, check the checksum, build there, run the prompts,
       compare the tokens with the x86 build's, report speed and temperature.
 
-For a morsel (Morse) model, run tools/export_morsel.py first and give its folder as MODEL_DIR.
 Numbers here are from experiments E48 to E59 (Pi Zero W, stock clocks).
 """
 import argparse, json, os, subprocess, sys, hashlib, tempfile
@@ -26,7 +25,8 @@ PY = sys.executable
 # about 380 MB free, weights and KV cache together; leave room for the OS and buffers.
 TARGETS = {"zero-gpu": (315, 100), "zero-cpu": (370, None)}
 # Measured decode points (ms per step): (file MB, ms). Stock Gemma 3 270M (289.7 MB, full head) and
-# morsel G2 (106.8 MB, 4-way head), short contexts. A two-point line, nothing more.
+# morsel G2 (106.8 MB, 4-way head; the run is logged in ../morsel/pi_zero), short contexts. A two-point
+# line, nothing more.
 POINTS = {"zero-gpu": [(289.7, 226.0), (106.8, 148.3)], "zero-cpu": [(289.7, 1537.0), (106.8, 726.0)]}
 
 
